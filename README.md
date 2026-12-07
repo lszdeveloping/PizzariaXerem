@@ -8,26 +8,19 @@ Depois da configuração inicial, o computador da pizzaria verifica a branch con
 
 Um `commit` feito somente no seu computador ainda não está disponível para a pizzaria. É preciso enviar com `git push`.
 
-## Preparar o repositório
+## Repositório do programa
 
-Crie um repositório vazio no GitHub, preferencialmente privado. Configure `atualizacao.json` com o nome real:
+O código fica em [lszdeveloping/PizzariaXerem](https://github.com/lszdeveloping/PizzariaXerem), na branch `main`. O arquivo `atualizacao.json` já aponta para esse endereço:
 
 ```json
 {
-  "repositorio": "SEU_USUARIO/SEU_REPOSITORIO",
+  "repositorio": "lszdeveloping/PizzariaXerem",
   "branch": "main",
   "ativado": true
 }
 ```
 
-Na pasta de desenvolvimento, o primeiro envio usa:
-
-```powershell
-git remote add origin https://github.com/SEU_USUARIO/SEU_REPOSITORIO.git
-git push -u origin main
-```
-
-Para enviar alterações seguintes:
+Na pasta de desenvolvimento, o remote `origin` está configurado. Para enviar alterações seguintes:
 
 ```powershell
 git add .
@@ -42,7 +35,7 @@ As pastas com `.git` são tratadas como desenvolvimento e não são sobrescritas
 1. Instale Python 3.10 ou superior; a versão 3.12 é usada nos testes. Marque a opção de adicioná-lo ao PATH.
 2. Copie a instalação atualizada para a pizzaria, sem a pasta `.git`. Essa é a transferência inicial; as próximas versões vêm pelo GitHub.
 3. Mantenha `config.local.json` nesse computador com os dados corretos do MySQL. Ele não vai para o GitHub. Para uma instalação nova, copie `config.exemplo.json` para `config.local.json` e preencha os valores. O iniciador também preserva configurações de instalações antigas quando elas ainda estão no formato original de `config.py`.
-4. Execute `python configurar_atualizacao.py`, informe o repositório e a branch. Para repositório privado, informe um token de leitura restrito ao repositório, com **Contents: Read-only**. O token é digitado sem aparecer na tela e fica em `atualizacao.local.json`, ignorado pelo Git. Repositório público dispensa token. Também é possível usar a variável de ambiente `PIZZARIA_GITHUB_TOKEN`.
+4. O repositório atual é público e já está configurado; não é necessário informar token. Se o repositório mudar ou passar a privado, execute `python configurar_atualizacao.py`, informe o repositório e a branch. Para repositório privado, use um token restrito ao repositório, com **Contents: Read-only**. O token é digitado sem aparecer na tela e fica em `atualizacao.local.json`, ignorado pelo Git. Também é possível usar a variável de ambiente `PIZZARIA_GITHUB_TOKEN`.
 5. Abra `Iniciar Sistema.bat`. A primeira execução precisa de internet para instalar as dependências. Deixe a janela do servidor aberta enquanto usa o sistema.
 
 As formas de pagamento, vendas e pedidos continuam no MySQL. Configurações locais e `static/logo.png` são preservados nas atualizações.
