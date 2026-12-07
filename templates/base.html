@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block titulo %}Empório do Xerém{% endblock %}</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <nav class="navbar">
+        <span class="marca">
+            {% if logo %}
+                <img src="{{ url_for('static', filename='logo.png') }}" alt="Empório do Xerém">
+            {% else %}
+                Empório do Xerém
+            {% endif %}
+        </span>
+        <div class="links">
+            <a href="/" class="{{ 'ativo' if pagina == 'vendas' }}">Vendas</a>
+            <a href="/pedidos" class="{{ 'ativo' if pagina == 'pedidos' }}">Pedidos</a>
+            <a href="/monitor" class="{{ 'ativo' if pagina == 'monitor' }}">Monitor</a>
+            <a href="/pagamentos" class="{{ 'ativo' if pagina == 'pagamentos' }}">Pagamentos</a>
+            <a href="/resumo" class="{{ 'ativo' if pagina == 'resumo' }}">Resumo</a>
+            <a href="/relatorio" class="{{ 'ativo' if pagina == 'relatorio' }}">Relatório</a>
+            <a href="/dashboard" class="{{ 'ativo' if pagina == 'dashboard' }}">Dashboard</a>
+            <a href="/cadastro" class="{{ 'ativo' if pagina == 'cadastro' }}">Cadastro</a>
+            <a href="/admin" class="{{ 'ativo' if pagina == 'admin' }}">Admin</a>
+        </div>
+    </nav>
+    <main>
+        {% block conteudo %}{% endblock %}
+    </main>
+    {% block scripts %}{% endblock %}
+</body>
+</html>

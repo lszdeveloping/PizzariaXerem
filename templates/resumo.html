@@ -1,0 +1,110 @@
+{% extends 'base.html' %}
+{% set pagina = 'resumo' %}
+{% block titulo %}Resumo do turno — Empório do Xerém{% endblock %}
+
+{% block conteudo %}
+<h1>Resumo do turno</h1>
+
+{% if not dados %}
+<p class="vazio">Nenhum turno registrado ainda. Abra o primeiro na tela de <a href="/">Vendas</a>.</p>
+{% else %}
+{% set t = dados.turno %}
+
+<form class="filtro-datas" method="get" action="/resumo">
+    <label>Turno
+        <select name="turno" onchange="this.form.submit()">
+        {% for op in turnos %}
+            <option value="{{ op.id }}" {{ 'selected' if op.id == t.id }}>
+                #{{ '%05d'|format(op.id) }} — {{ op.operador }} — {{ op.aberto_em.strftime('%d/%m/%Y %H:%M') }}{{ '' if op.fechado_em else ' (aberto)' }}
+            </option>
+        {% endfor %}
+        </select>
+    </label>
+    {% if not t.fechado_em %}
+    <button type="submit" form="form-fechar" class="btn-excluir"
+            onclick="return confirm('Fechar o turno #{{ '%05d'|format(t.id) }}? Novas vendas vão exigir a abertura de um novo turno.');">
+        Fechar turno
+    </button>
+    {% endif %}
+</form>
+{% if not t.fechado_em %}<form id="form-fechar" method="post" action="/turno/fechar"></form>{% endif %}
+
+<div class="cartoes">
+    <div class="cartao">
+        <span class="rotulo">Turno</span>
+        <span class="valor">#{{ '%05d'|format(t.id) }}</span>
+    </div>
+    <div class="cartao">
+        <span class="rotulo">Operador</span>
+        <span class="valor">{{ t.operador }}</span>
+    </div>
+    <div class="cartao">
+        <span class="rotulo">Abertura</span>
+        <span class="valor">{{ t.aberto_em.strftime('%d/%m %H:%M') }}</span>
+    </div>
+    <div class="cartao">
+        <span class="rotulo">Fechamento</span>
+        <span class="valor">{{ t.fechado_em.strftime('%d/%m %H:%M') if t.fechado_em else 'em aberto' }}</span>
+    </div>
+</div>
+
+<h2>Vendido no turno</h2>
+<table class="tabela">
+    <thead><tr><th>Grupo</th><th class="num">Qtd</th><th class="num">Valor</th></tr></thead>
+    <tbody>
+    {% for g in dados.grupos %}
+        <tr>
+            <td>{{ g.categoria }}</td>
+            <td class="num">{{ g.qtd }}</td>
+            <td class="num">R$ {{ '%.2f'|format(g.total)|replace('.', ',') }}</td>
+        </tr>
+    {% endfor %}
+        <tr>
+            <td><strong>Total vendido ({{ dados.qtd_vendas }} venda{{ 's' if dados.qtd_vendas != 1 }})</strong></td>
+            <td></td>
+            <td class="num"><strong>R$ {{ '%.2f'|format(dados.total_vendido)|replace('.', ',') }}</strong></td>
+        </tr>
+    </tbody>
+</table>
+
+{% if dados.por_pagamento %}
+<h2>Por forma de pagamento</h2>
+<p class="vazio">Uma venda dividida aparece em cada forma utilizada, com o respectivo valor.</p>
+<table class="tabela">
+    <thead><tr><th>Forma</th><th class="num">Vendas</th><th class="num">Total</th></tr></thead>
+    <tbody>
+    {% for f in dados.por_pagamento %}
+        <tr>
+            <td>{{ f.forma }}</td>
+            <td class="num">{{ f.qtd }}</td>
+            <td class="num">R$ {{ '%.2f'|format(f.total)|replace('.', ',') }}</td>
+        </tr>
+    {% endfor %}
+    </tbody>
+</table>
+{% endif %}
+
+<h2>Pagamentos do turno</h2>
+{% if dados.pagamentos %}
+<table class="tabela">
+    <thead><tr><th>Hora</th><th>Operador</th><th>Descrição</th><th class="num">Valor</th></tr></thead>
+    <tbody>
+    {% for p in dados.pagamentos %}
+        <tr>
+            <td>{{ p.data_hora.strftime('%d/%m %H:%M') }}</td>
+            <td>{{ p.operador }}</td>
+            <td>{{ p.descricao }}</td>
+            <td class="num">R$ {{ '%.2f'|format(p.valor)|replace('.', ',') }}</td>
+        </tr>
+    {% endfor %}
+        <tr>
+            <td colspan="3"><strong>Total de pagamentos</strong></td>
+            <td class="num"><strong>R$ {{ '%.2f'|format(dados.total_pagamentos)|replace('.', ',') }}</strong></td>
+        </tr>
+    </tbody>
+</table>
+{% else %}
+<p class="vazio">Nenhum pagamento neste turno.</p>
+{% endif %}
+{% endif %}
+{% endblock %}

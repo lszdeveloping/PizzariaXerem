@@ -1,0 +1,100 @@
+{% extends 'base.html' %}
+{% from '_recebimentos.html' import exibir_recebimentos %}
+{% set pagina = 'relatorio' %}
+{% block titulo %}Relatório — Empório do Xerém{% endblock %}
+
+{% block conteudo %}
+<h1>Relatório de vendas</h1>
+
+{% if not turno %}
+<p class="vazio">Nenhum turno registrado ainda. Abra o primeiro na tela de <a href="/">Vendas</a>.</p>
+{% else %}
+<form class="filtro-datas" method="get" action="/relatorio">
+    <label>Turno
+        <select name="turno" onchange="this.form.submit()">
+        {% for op in turnos %}
+            <option value="{{ op.id }}" {{ 'selected' if op.id == turno.id }}>
+                #{{ '%05d'|format(op.id) }} — {{ op.operador }} — {{ op.aberto_em.strftime('%d/%m/%Y %H:%M') }}{{ '' if op.fechado_em else ' (aberto)' }}
+            </option>
+        {% endfor %}
+        </select>
+    </label>
+</form>
+
+<div class="cartoes">
+    <div class="cartao">
+        <span class="rotulo">Vendas</span>
+        <span class="valor">{{ qtd_vendas }}</span>
+    </div>
+    <div class="cartao">
+        <span class="rotulo">Faturamento</span>
+        <span class="valor">R$ {{ '%.2f'|format(total_geral)|replace('.', ',') }}</span>
+    </div>
+    <div class="cartao">
+        <span class="rotulo">Ticket médio</span>
+        <span class="valor">R$ {{ '%.2f'|format(ticket_medio)|replace('.', ',') }}</span>
+    </div>
+</div>
+
+{% if por_categoria %}
+<h2>Por grupo</h2>
+<table class="tabela">
+    <thead><tr><th>Grupo</th><th class="num">Qtd vendida</th><th class="num">Valor</th><th class="num">%</th></tr></thead>
+    <tbody>
+    {% for c in por_categoria %}
+        <tr>
+            <td>{{ c.categoria }}</td>
+            <td class="num">{{ c.qtd }}</td>
+            <td class="num">R$ {{ '%.2f'|format(c.total)|replace('.', ',') }}</td>
+            <td class="num">{{ '%.1f'|format(c.percentual)|replace('.', ',') }}%</td>
+        </tr>
+    {% endfor %}
+    </tbody>
+</table>
+{% endif %}
+
+{% if por_pagamento %}
+<h2>Por forma de pagamento</h2>
+<p class="vazio">Uma venda dividida aparece em cada forma utilizada, com o respectivo valor.</p>
+<table class="tabela">
+    <thead><tr><th>Forma</th><th class="num">Vendas</th><th class="num">Total</th></tr></thead>
+    <tbody>
+    {% for p in por_pagamento %}
+        <tr>
+            <td>{{ p.forma }}</td>
+            <td class="num">{{ p.qtd }}</td>
+            <td class="num">R$ {{ '%.2f'|format(p.total)|replace('.', ',') }}</td>
+        </tr>
+    {% endfor %}
+    </tbody>
+</table>
+{% endif %}
+
+<h2>Vendas do turno</h2>
+{% if vendas %}
+<table class="tabela">
+    <thead>
+        <tr><th>#</th><th>Data/Hora</th><th>Itens</th><th>Pagamento</th><th class="num">Total</th></tr>
+    </thead>
+    <tbody>
+    {% for v in vendas %}
+        <tr>
+            <td>{{ v.id }}</td>
+            <td>{{ v.data_hora.strftime('%d/%m/%Y %H:%M') }}</td>
+            <td>
+                {% for i in v.itens %}
+                    {{ i.qtd }}× {{ i.descricao }}{{ ', ' if not loop.last }}
+                {% endfor %}
+                {% if v.observacao %}<em class="obs">({{ v.observacao }})</em>{% endif %}
+            </td>
+            <td>{{ exibir_recebimentos(v) }}</td>
+            <td class="num">R$ {{ '%.2f'|format(v.total)|replace('.', ',') }}</td>
+        </tr>
+    {% endfor %}
+    </tbody>
+</table>
+{% else %}
+<p class="vazio">Nenhuma venda no turno.</p>
+{% endif %}
+{% endif %}
+{% endblock %}

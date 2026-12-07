@@ -1,0 +1,91 @@
+{% extends 'base.html' %}
+{% set pagina = 'cadastro' %}
+{% block titulo %}Cadastro — Empório do Xerém{% endblock %}
+
+{% block conteudo %}
+<h1>Cadastro de seções e itens</h1>
+
+{% if msg %}<p class="msg ok">{{ msg }}</p>{% endif %}
+{% if msg_erro %}<p class="msg erro">{{ msg_erro }}</p>{% endif %}
+
+<div class="cad-formularios">
+    <form class="cad-form" method="post" action="/cadastro/secoes">
+        <h2>Nova seção</h2>
+        <input type="text" name="nome" maxlength="50" placeholder="Nome da seção" required>
+        <button type="submit">Criar seção</button>
+    </form>
+
+    <form class="cad-form" method="post" action="/cadastro/itens">
+        <h2>Adicionar item pelo código</h2>
+        <input type="number" name="codpro" id="codpro" min="1" placeholder="Código do produto (sysloja)" required>
+        <p class="preview" id="preview">&nbsp;</p>
+        <select name="secao_id" required>
+            {% for s in secoes %}<option value="{{ s.id }}">{{ s.nome }}</option>{% endfor %}
+        </select>
+        <button type="submit">Adicionar item</button>
+    </form>
+</div>
+
+{% for s in secoes %}
+<div class="painel-envio">
+    <div class="cad-secao-topo">
+        <h2>{{ s.nome }} <span class="sub">({{ s.itens|length }} item(ns))</span></h2>
+        <form method="post" action="/cadastro/secoes/{{ s.id }}/excluir"
+              onsubmit="return confirm('Excluir seção {{ s.nome }} e seus {{ s.itens|length }} item(ns) do cadastro? (não altera nada no sysloja)');">
+            <button type="submit" class="btn-excluir">Excluir seção</button>
+        </form>
+    </div>
+    {% if s.itens %}
+    <table class="tabela">
+        <thead><tr><th>Código</th><th>Descrição</th><th class="num">Preço</th><th></th></tr></thead>
+        <tbody>
+        {% for i in s.itens %}
+            <tr{% if i.problema %} class="linha-problema"{% endif %}>
+                <td>{{ i.codpro }}</td>
+                <td>{{ i.descricao }}{% if i.problema %} <span class="badge-pendente">não aparece no PDV</span>{% endif %}</td>
+                <td class="num">R$ {{ '%.2f'|format(i.preco)|replace('.', ',') }}</td>
+                <td>
+                    <form method="post" action="/cadastro/itens/{{ i.id }}/excluir"
+                          onsubmit="return confirm('Remover {{ i.descricao }} da seção {{ s.nome }}?');">
+                        <button type="submit" class="btn-excluir">Remover</button>
+                    </form>
+                </td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p class="vazio">Seção vazia.</p>
+    {% endif %}
+</div>
+{% endfor %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+// Consulta o produto no sysloja enquanto digita o código
+const campo = document.getElementById('codpro');
+const preview = document.getElementById('preview');
+let timer;
+campo.addEventListener('input', () => {
+    clearTimeout(timer);
+    preview.textContent = ' ';
+    preview.className = 'preview';
+    const cod = campo.value.trim();
+    if (!cod) return;
+    timer = setTimeout(() => {
+        fetch('/api/produto/' + cod)
+            .then(r => r.ok ? r.json() : Promise.reject())
+            .then(p => {
+                const preco = p.preco.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+                preview.textContent = `${p.descricao} — ${preco}` + (p.inativo ? ' [INATIVO]' : '');
+                preview.className = p.inativo ? 'preview erro' : 'preview ok';
+            })
+            .catch(() => {
+                preview.textContent = 'Código não encontrado no sysloja.';
+                preview.className = 'preview erro';
+            });
+    }, 350);
+});
+</script>
+{% endblock %}

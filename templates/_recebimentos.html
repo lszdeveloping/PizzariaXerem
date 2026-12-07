@@ -1,0 +1,9 @@
+{% macro exibir_recebimentos(venda) -%}
+    {%- if venda.recebimentos and venda.recebimentos|length > 1 -%}
+        {%- for r in venda.recebimentos -%}
+            {{ r.forma }}: R$ {{ '%.2f'|format(r.valor)|replace('.', ',') }}{{ ' + ' if not loop.last }}
+        {%- endfor -%}
+    {%- else -%}
+        {{ venda.forma_pagamento }}
+    {%- endif -%}
+{%- endmacro %}

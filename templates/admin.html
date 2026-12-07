@@ -1,0 +1,143 @@
+{% extends 'base.html' %}
+{% from '_recebimentos.html' import exibir_recebimentos %}
+{% set pagina = 'admin' %}
+{% block titulo %}Admin — Empório do Xerém{% endblock %}
+
+{% block conteudo %}
+<div class="dash-topo">
+    <h1>Admin — Envio e exclusão</h1>
+</div>
+
+{% if not turno %}
+<p class="vazio">Nenhum turno registrado ainda. Abra o primeiro na tela de <a href="/">Vendas</a>.</p>
+{% else %}
+<form class="filtro-datas" method="get" action="/admin">
+    <label>Turno
+        <select name="turno" onchange="this.form.submit()">
+        {% for op in turnos %}
+            <option value="{{ op.id }}" {{ 'selected' if op.id == turno.id }}>
+                #{{ '%05d'|format(op.id) }} — {{ op.operador }} — {{ op.aberto_em.strftime('%d/%m/%Y %H:%M') }}{{ '' if op.fechado_em else ' (aberto)' }}
+            </option>
+        {% endfor %}
+        </select>
+    </label>
+</form>
+
+{% if excluida %}<p class="msg ok">Venda #{{ excluida }} excluída.</p>{% endif %}
+{% if erro_envio %}<p class="msg erro">{{ erro_envio }}</p>{% endif %}
+
+{% if enviados %}
+<div class="painel-envio">
+    <h2>Enviado ao SysLoja ✓</h2>
+    <table class="tabela">
+        <thead><tr><th>Pré-venda</th><th>Forma</th><th class="num">Vendas</th><th class="num">Itens</th><th class="num">Total</th></tr></thead>
+        <tbody>
+        {% for e in enviados %}
+            <tr>
+                <td><strong>#{{ e.nro_orc }}</strong>
+                    {% if e.mesclada %}<span class="badge-enviada">somada à pré-venda do turno</span>{% endif %}</td>
+                <td>{% if e.codigo %}{{ e.codigo }} - {% endif %}{{ e.forma }}</td>
+                <td class="num">{{ e.vendas }}{% if e.mesclada %} <small>(pré-venda: {{ e.vendas_prevenda }})</small>{% endif %}</td>
+                <td class="num">{{ e.itens }}</td>
+                <td class="num">R$ {{ '%.2f'|format(e.total)|replace('.', ',') }}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% elif enviados is defined and enviados is not none %}
+<p class="msg erro">Nenhuma venda pendente para enviar neste turno.</p>
+{% endif %}
+
+<div class="painel-envio">
+    <h2>Envio ao SysLoja (pré-venda)</h2>
+    <p class="vazio">Pedidos com pagamento dividido seguem com todas as formas na mesma pré-venda.</p>
+    {% if pendentes %}
+    <table class="tabela">
+        <thead><tr><th>Forma</th><th class="num">Vendas pendentes</th><th class="num">Total</th></tr></thead>
+        <tbody>
+        {% for p in pendentes %}
+            <tr>
+                <td>{{ p.codigo }} - {{ p.forma }}</td>
+                <td class="num">{{ p.qtd }}</td>
+                <td class="num">R$ {{ '%.2f'|format(p.total)|replace('.', ',') }}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    <form method="post" action="/admin/enviar" id="form-enviar">
+        <input type="hidden" name="turno" value="{{ turno.id }}">
+        <input type="hidden" name="token" value="{{ token_envio }}">
+        <button type="submit" class="btn-enviar" id="btn-enviar">Enviar ao SysLoja</button>
+    </form>
+    {% else %}
+    <p class="vazio">Nenhuma venda pendente de envio neste turno.</p>
+    {% endif %}
+</div>
+
+{% if vendas %}
+<table class="tabela">
+    <thead>
+        <tr><th>#</th><th>Data/Hora</th><th>Itens</th><th>Pagamento</th><th>SysLoja</th><th class="num">Total</th><th></th></tr>
+    </thead>
+    <tbody>
+    {% for v in vendas %}
+        <tr>
+            <td>{{ v.id }}</td>
+            <td>{{ v.data_hora.strftime('%d/%m/%Y %H:%M') }}</td>
+            <td>
+                {% for i in v.itens %}
+                    {{ i.qtd }}× {{ i.descricao }}{{ ', ' if not loop.last }}
+                {% endfor %}
+                {% if v.observacao %}<em class="obs">({{ v.observacao }})</em>{% endif %}
+            </td>
+            <td>{{ exibir_recebimentos(v) }}</td>
+            <td>
+                {% if v.sysloja_status == 'processada' %}
+                    <span class="badge-processada">processada no SysLoja #{{ v.sysloja_orc }}</span>
+                {% elif v.sysloja_status == 'enviada' %}
+                    <span class="badge-enviada">enviada ao SysLoja #{{ v.sysloja_orc }}</span>
+                {% else %}
+                    <span class="badge-pendente">pendente</span>
+                {% endif %}
+            </td>
+            <td class="num">R$ {{ '%.2f'|format(v.total)|replace('.', ',') }}</td>
+            <td>
+                <form method="post" action="/admin/vendas/{{ v.id }}/excluir"
+                      onsubmit="return confirm('Excluir venda #{{ v.id }} de R$ {{ '%.2f'|format(v.total)|replace('.', ',') }}?{% if v.sysloja_orc %} ATENÇÃO: já enviada ao SysLoja (pré-venda #{{ v.sysloja_orc }}) — excluir aqui NÃO remove de lá.{% endif %} Essa ação não tem volta.');">
+                    <input type="hidden" name="turno" value="{{ turno.id }}">
+                    <button type="submit" class="btn-excluir">Excluir</button>
+                </form>
+            </td>
+        </tr>
+    {% endfor %}
+    </tbody>
+</table>
+{% else %}
+<p class="vazio">Nenhuma venda neste turno.</p>
+{% endif %}
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+{% if turno %}
+<script>
+// Trava o botão de envio no primeiro clique — duplo-clique não dispara duas vezes
+const formEnviar = document.getElementById('form-enviar');
+if (formEnviar) {
+    let enviado = false;
+    formEnviar.addEventListener('submit', e => {
+        if (enviado) { e.preventDefault(); return; }
+        if (!confirm('Enviar as vendas pendentes do turno #{{ '%05d'|format(turno.id) }} ao SysLoja como pré-venda?')) {
+            e.preventDefault();
+            return;
+        }
+        enviado = true;
+        const btn = document.getElementById('btn-enviar');
+        btn.disabled = true;
+        btn.textContent = 'Enviando...';
+    });
+}
+</script>
+{% endif %}
+{% endblock %}

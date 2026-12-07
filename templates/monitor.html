@@ -1,0 +1,63 @@
+{% extends 'base.html' %}
+{% set pagina = 'monitor' %}
+{% block titulo %}Monitor da cozinha — Empório do Xerém{% endblock %}
+
+{% block conteudo %}
+<div class="dash-topo">
+    <h1>Monitor da cozinha</h1>
+    <span class="monitor-relogio" id="relogio"></span>
+</div>
+<div class="monitor-grade" id="monitor-grade">
+    <p class="vazio">Carregando pedidos...</p>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const gradeM = document.getElementById('monitor-grade');
+
+// Cor da borda do card por status. O pedido só sai da tela quando vira "Entregue".
+const CLASSE_STATUS = {
+    'Preparando': ' preparando',
+    'Saiu pra entrega': ' saiu-entrega',
+};
+
+function renderMonitor(pedidos) {
+    if (!pedidos.length) {
+        gradeM.innerHTML = '<p class="vazio">Nenhum pedido em produção. 🍕</p>';
+        return;
+    }
+    gradeM.innerHTML = '';
+    pedidos.forEach(p => {
+        const card = document.createElement('div');
+        card.className = 'monitor-card' + (CLASSE_STATUS[p.status] || '');
+        card.innerHTML = `
+            <div class="monitor-topo">
+                <strong>#${String(p.id).padStart(5, '0')}</strong>
+                <span class="monitor-hora">${p.hora}</span>
+                <span class="badge-status">${p.status}</span>
+            </div>
+            <div class="monitor-cliente">${p.cliente_nome || 'Sem nome'}</div>
+            <ul class="monitor-itens">
+                ${p.itens.map(i => `<li><strong>${i.qtd}×</strong> ${i.descricao}</li>`).join('')}
+            </ul>
+            ${p.observacao ? `<div class="monitor-obs">⚠ ${p.observacao}</div>` : ''}`;
+        gradeM.appendChild(card);
+    });
+}
+
+function atualizarMonitor() {
+    fetch('/api/monitor')
+        .then(r => r.json())
+        .then(renderMonitor)
+        .catch(() => {});
+}
+
+atualizarMonitor();
+setInterval(atualizarMonitor, 5000);
+setInterval(() => {
+    document.getElementById('relogio').textContent =
+        new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}, 1000);
+</script>
+{% endblock %}

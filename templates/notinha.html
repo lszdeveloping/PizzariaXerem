@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Notinha — Pedido #{{ '%05d'|format(pedido.id) }}</title>
+    <style>
+        * { box-sizing: border-box; }
+        body { margin: 0; padding: 24px 12px; background: #eef2f6; color: #000; font: 13px/1.4 monospace; }
+        .acoes { max-width: 480px; margin: 0 auto 20px; text-align: center; font-family: Arial, sans-serif; }
+        .acoes button, .acoes a { display: inline-block; padding: 12px 16px; margin: 4px; border: 1px solid #12325e; border-radius: 8px; font: inherit; cursor: pointer; }
+        .acoes button { background: #12325e; color: #fff; }
+        .acoes a { background: #fff; color: #12325e; text-decoration: none; }
+        .acoes p { font-size: 13px; }
+        /* ELGIN i7: bobina de 80 mm, com 72 mm de área útil.
+           Recuo de 6 mm por lado: texto em 68 mm, com 2 mm extras de segurança
+           em cada borda da área útil. Encolhe se o driver oferecer menos espaço. */
+        .cupom { width: 80mm; max-width: 100%; margin: auto; padding: 4mm 6mm 6mm; background: #fff; overflow-wrap: anywhere; font: 10pt/1.35 'Courier New', monospace; }
+        header, footer { text-align: center; }
+        h1 { font-size: 18px; margin: 0 0 4px; }
+        h2 { font-size: 16px; margin: 8px 0; }
+        p { margin: 5px 0; }
+        section { border-top: 1px dashed #000; margin-top: 12px; padding-top: 8px; }
+        .dados p { white-space: pre-wrap; }
+        .item { padding: 7px 0; break-inside: avoid; }
+        .valores, .total { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 8px; }
+        .valores { margin-top: 3px; }
+        .valores > *, .total > * { min-width: 0; max-width: 100%; }
+        .valor { white-space: normal; overflow-wrap: anywhere; }
+        .total { font-size: 17px; font-weight: bold; margin-bottom: 8px; }
+        footer { margin-top: 16px; font-size: 11px; }
+        /* O comprimento da bobina é definido pelo driver; não forçar altura A4.
+           As margens laterais já estão no cupom, evitando margens duplicadas. */
+        @page { size: auto; margin: 0; }
+        @media print {
+            html, body { width: auto; margin: 0; padding: 0; background: #fff; }
+            .acoes { display: none; }
+            .cupom { margin: 0; width: 80mm; max-width: 100%; box-shadow: none; }
+            header, .dados, section[aria-label="Pagamento"], footer { break-inside: avoid; }
+        }
+    </style>
+</head>
+<body>
+    {% macro dinheiro(valor) -%}
+        {{ '{:,.2f}'.format(valor).replace(',', '_').replace('.', ',').replace('_', '.') }}
+    {%- endmacro %}
+    <nav class="acoes" aria-label="Ações da notinha">
+        <button type="button" onclick="window.print()">Imprimir</button>
+        <a href="{{ url_for('pedidos') }}">Voltar aos pedidos</a>
+        <p><strong>Padrão ELGIN i7 · bobina de 80 mm</strong></p>
+        <p>A notinha já inclui margens internas de segurança de 6 mm em cada lateral.</p>
+        <p>Na janela de impressão, escolha a ELGIN i7, papel de 80 mm (bobina), escala de 100% e margens “Nenhuma”. Desative os cabeçalhos e rodapés.</p>
+    </nav>
+    <main class="cupom">
+        <header>
+            <h1>Empório do Xerém</h1>
+            <p>COMPROVANTE DE ENTREGA</p>
+            <h2>Pedido #{{ '%05d'|format(pedido.id) }}</h2>
+            <p>{{ pedido.data_hora.strftime('%d/%m/%Y %H:%M') }}</p>
+        </header>
+        <section class="dados" aria-label="Dados do cliente">
+            <p><strong>Cliente:</strong> {{ pedido.cliente_nome or 'Não informado' }}</p>
+            {% if pedido.cliente_zap %}<p><strong>Telefone:</strong> {{ pedido.cliente_zap }}</p>{% endif %}
+            <p><strong>Endereço:</strong> {{ pedido.endereco or 'Balcão / consumo no local' }}</p>
+        </section>
+        <section aria-label="Produtos">
+            <strong>PRODUTOS</strong>
+            {% for item in pedido.itens %}
+            <div class="item">
+                <strong>{{ item.descricao }}</strong>
+                <div class="valores">
+                    <span>{{ item.qtd }} × R$ {{ dinheiro(item.preco_unit) }}</span>
+                    <strong class="valor">R$ {{ dinheiro(item.subtotal) }}</strong>
+                </div>
+            </div>
+            {% endfor %}
+        </section>
+        <section aria-label="Pagamento">
+            <div class="total"><span>TOTAL</span><span class="valor">R$ {{ dinheiro(pedido.total) }}</span></div>
+            {% if pedido.recebimentos %}
+            <p><strong>Pagamento:</strong></p>
+            {% for r in pedido.recebimentos %}
+            <div class="valores"><span>{{ r.forma }}</span><span>R$ {{ dinheiro(r.valor) }}</span></div>
+            {% endfor %}
+            {% else %}
+            <p><strong>Forma de pagamento:</strong> {{ pedido.forma_pagamento }}</p>
+            {% endif %}
+        </section>
+        {% if pedido.observacao %}
+        <section class="dados" aria-label="Observações">
+            <strong>OBSERVAÇÕES</strong>
+            <p>{{ pedido.observacao }}</p>
+        </section>
+        {% endif %}
+        <footer>Comprovante de entrega — sem valor fiscal</footer>
+    </main>
+    <script>
+        window.addEventListener('load', () => window.print());
+    </script>
+</body>
+</html>

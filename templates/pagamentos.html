@@ -1,0 +1,51 @@
+{% extends 'base.html' %}
+{% set pagina = 'pagamentos' %}
+{% block titulo %}Pagamentos — Empório do Xerém{% endblock %}
+
+{% block conteudo %}
+<h1>Pagamentos do turno</h1>
+
+{% if not turno %}
+<p class="vazio">Nenhum turno aberto. Abra um turno na tela de <a href="/">Vendas</a> para registrar pagamentos.</p>
+{% else %}
+<p class="turno-banner">Turno <strong>#{{ '%05d'|format(turno.id) }}</strong> — Operador: <strong>{{ turno.operador }}</strong></p>
+
+{% if msg %}<p class="msg ok">{{ msg }}</p>{% endif %}
+{% if msg_erro %}<p class="msg erro">{{ msg_erro }}</p>{% endif %}
+
+<form class="filtro-datas" method="post" action="/pagamentos">
+    <label>Descrição <input type="text" name="descricao" maxlength="255" placeholder="Ex.: entrega de gás" required></label>
+    <label>Valor (R$) <input type="text" name="valor" inputmode="decimal" placeholder="0,00" required></label>
+    <button type="submit">Registrar pagamento</button>
+</form>
+
+{% if pagamentos %}
+<table class="tabela">
+    <thead><tr><th>Hora</th><th>Operador</th><th>Descrição</th><th class="num">Valor</th><th></th></tr></thead>
+    <tbody>
+    {% for p in pagamentos %}
+        <tr>
+            <td>{{ p.data_hora.strftime('%d/%m %H:%M') }}</td>
+            <td>{{ p.operador }}</td>
+            <td>{{ p.descricao }}</td>
+            <td class="num">R$ {{ '%.2f'|format(p.valor)|replace('.', ',') }}</td>
+            <td>
+                <form method="post" action="/pagamentos/{{ p.id }}/excluir"
+                      onsubmit="return confirm('Excluir o pagamento \'{{ p.descricao }}\' de R$ {{ '%.2f'|format(p.valor)|replace('.', ',') }}?');">
+                    <button type="submit" class="btn-excluir">Excluir</button>
+                </form>
+            </td>
+        </tr>
+    {% endfor %}
+        <tr>
+            <td colspan="3"><strong>Total de pagamentos</strong></td>
+            <td class="num"><strong>R$ {{ '%.2f'|format(total)|replace('.', ',') }}</strong></td>
+            <td></td>
+        </tr>
+    </tbody>
+</table>
+{% else %}
+<p class="vazio">Nenhum pagamento registrado neste turno.</p>
+{% endif %}
+{% endif %}
+{% endblock %}

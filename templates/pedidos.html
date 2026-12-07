@@ -1,0 +1,81 @@
+{% extends 'base.html' %}
+{% from '_recebimentos.html' import exibir_recebimentos %}
+{% set pagina = 'pedidos' %}
+{% block titulo %}Pedidos — Empório do Xerém{% endblock %}
+
+{% block conteudo %}
+<h1>Pedidos do turno</h1>
+
+{% if not turno %}
+<p class="vazio">Nenhum turno aberto. Abra um turno na tela de <a href="/">Vendas</a>.</p>
+{% else %}
+<p class="turno-banner">Turno <strong>#{{ '%05d'|format(turno.id) }}</strong> — Operador: <strong>{{ turno.operador }}</strong></p>
+
+{% if msg %}<p class="msg ok">{{ msg }}</p>{% endif %}
+{% if msg_erro %}<p class="msg erro">{{ msg_erro }}</p>{% endif %}
+
+{% if not pedidos %}
+<p class="vazio">Nenhuma venda neste turno ainda.</p>
+{% endif %}
+
+{% for p in pedidos %}
+<div class="pedido-card status-{{ p.status|lower|replace(' ', '-') }}">
+    <div class="pedido-topo">
+        <strong>Pedido #{{ '%05d'|format(p.id) }}</strong>
+        <span>{{ p.data_hora.strftime('%H:%M') }} — {{ exibir_recebimentos(p) }} — R$ {{ '%.2f'|format(p.total)|replace('.', ',') }}</span>
+        <span class="badge-status">{{ p.status }}</span>
+    </div>
+    <p class="pedido-itens">
+        {% for i in p.itens %}{{ i.qtd }}× {{ i.descricao }}{{ ', ' if not loop.last }}{% endfor %}
+    </p>
+    <form class="pedido-form" method="post" action="/pedidos/{{ p.id }}">
+        <label>Cliente <input type="text" name="cliente_nome" maxlength="80" value="{{ p.cliente_nome or '' }}"></label>
+        <label>WhatsApp <input type="text" name="cliente_zap" maxlength="20" inputmode="tel" placeholder="(21) 99999-9999" value="{{ p.cliente_zap or '' }}"></label>
+        <label>Endereço <input type="text" name="endereco" maxlength="255" placeholder="vazio = balcão/local" value="{{ p.endereco or '' }}"></label>
+        <label class="campo-obs">Observação (aparece no monitor da cozinha)
+            <input type="text" name="observacao" maxlength="255"
+                   placeholder="Ex.: sem cebola, massa fina, entregar no portão 2"
+                   value="{{ p.observacao or '' }}">
+        </label>
+        <label>Status
+            <select name="status">
+                {% for s in status_opcoes %}<option value="{{ s }}" {{ 'selected' if s == p.status }}>{{ s }}</option>{% endfor %}
+            </select>
+        </label>
+        <button type="submit" class="btn-salvar">💾 Salvar</button>
+        <button type="submit" class="btn-salvar" name="acao" value="imprimir"
+                title="Salva os dados do pedido e abre a impressão">Imprimir notinha</button>
+        {% if p.cliente_zap %}
+        <button type="button" class="btn-zap"
+                onclick="enviarZap('{{ p.cliente_zap }}', {{ p.id }}, '{{ (p.cliente_nome or '')|e }}', '{{ p.status }}')">
+            WhatsApp
+        </button>
+        {% endif %}
+    </form>
+</div>
+{% endfor %}
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+const MSG_STATUS = {
+    'Recebido': nome =>
+        `${nome ? `Oi, ${nome}! ` : 'Oi! '}Aqui é do Empório do Xerém 😊 Recebemos seu pedido e ele já entrou na fila da cozinha. Qualquer coisa é só chamar por aqui!`,
+    'Preparando': nome =>
+        `${nome ? `Oi, ${nome}! ` : 'Oi! '}Boas notícias: seu pedido já está no forno! 🍕 Estamos caprichando, daqui a pouco sai.`,
+    'Saiu pra entrega': nome =>
+        `${nome ? `${nome}, ` : ''}seu pedido acabou de sair pra entrega! 🛵 Já já chega aí quentinho. Aqui é do Empório do Xerém 😊`,
+    'Entregue': nome =>
+        `${nome ? `${nome}, ` : ''}esperamos que esteja tudo uma delícia! 😋 Obrigado por pedir no Empório do Xerém — foi um prazer preparar pra você. Até a próxima! 🍕`,
+};
+function enviarZap(zap, id, nome, status) {
+    const numero = zap.replace(/\D/g, '');
+    const destino = numero.length <= 11 ? '55' + numero : numero;
+    const monta = MSG_STATUS[status];
+    const texto = monta ? monta(nome)
+                        : `${nome ? `Oi, ${nome}! ` : 'Oi! '}Aqui é do Empório do Xerém 😊 Novidade do seu pedido: ${status.toLowerCase()}.`;
+    window.open(`https://wa.me/${destino}?text=${encodeURIComponent(texto)}`, '_blank');
+}
+</script>
+{% endblock %}

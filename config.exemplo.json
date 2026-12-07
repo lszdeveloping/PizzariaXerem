@@ -1,0 +1,10 @@
+{
+  "DB_CONFIG": {
+    "host": "servidor",
+    "user": "usuario_do_mysql",
+    "password": "preencha_somente_no_config.local.json",
+    "port": 3306
+  },
+  "DB_SYSLOJA": "sysloja",
+  "DB_PIZZARIA": "pizzaria_xerem"
+}

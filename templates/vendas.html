@@ -1,0 +1,409 @@
+{% extends 'base.html' %}
+{% set pagina = 'vendas' %}
+{% block titulo %}Vendas — Empório do Xerém{% endblock %}
+
+{% block conteudo %}
+{% if not turno %}
+<div class="login-admin">
+    <h1>Abrir turno</h1>
+    {% if turno_msg %}<p class="msg ok">{{ turno_msg }}</p>{% endif %}
+    {% if turno_erro %}<p class="msg erro">{{ turno_erro }}</p>{% endif %}
+    <form method="post" action="/turno/abrir">
+        <label for="operador">Nome do operador</label>
+        <input type="text" id="operador" name="operador" maxlength="60" autofocus required>
+        <button type="submit">Abrir turno</button>
+    </form>
+</div>
+{% else %}
+<div class="turno-banner">
+    <span>Turno <strong>#{{ '%05d'|format(turno.id) }}</strong> — Operador: <strong>{{ turno.operador }}</strong> (aberto às {{ turno.aberto_em.strftime('%d/%m %H:%M') }})</span>
+    {% if turno_msg %}<span class="msg ok">{{ turno_msg }}</span>{% endif %}
+    {% if turno_erro %}<span class="msg erro">{{ turno_erro }}</span>{% endif %}
+</div>
+<div class="pdv">
+    <section class="produtos-painel">
+        <div class="filtros">
+            <input type="search" id="busca" placeholder="Buscar produto...">
+            <div class="abas" id="abas"></div>
+        </div>
+        <div class="mm-aviso" id="mm-aviso" hidden></div>
+        <div class="grade-produtos" id="grade"></div>
+    </section>
+
+    <aside class="carrinho">
+        <h2>Carrinho</h2>
+        <div class="itens-carrinho" id="itens-carrinho">
+            <p class="vazio">Nenhum item.</p>
+        </div>
+        <div class="total-linha">
+            <span>Total</span>
+            <strong id="total">R$ 0,00</strong>
+        </div>
+        <div class="pagamento-unico" id="pagamento-unico">
+            <label for="forma">Forma de pagamento</label>
+            <select id="forma">
+                {% for f in formas %}<option value="{{ f.codigo }}">{{ f.codigo }} - {{ f.nome }}</option>{% endfor %}
+            </select>
+        </div>
+        <label class="dividir-pagamento" for="dividir-pagamento">
+            <input type="checkbox" id="dividir-pagamento">
+            Dividir entre formas de pagamento
+        </label>
+        <div class="pagamentos-divididos" id="pagamentos-divididos" hidden>
+            <p class="pagamento-ajuda">Informe quanto será pago em cada forma. Deixe as demais em branco.</p>
+            {% for f in formas %}
+            <div class="recebimento-linha">
+                <label for="recebimento-{{ f.codigo }}">{{ f.nome }}</label>
+                <div class="recebimento-valor">
+                    <span aria-hidden="true">R$</span>
+                    <input type="text" id="recebimento-{{ f.codigo }}" data-forma="{{ f.codigo }}"
+                           inputmode="decimal" placeholder="0,00" autocomplete="off"
+                           aria-describedby="resumo-recebimentos">
+                    <button type="button" class="btn-restante" data-forma="{{ f.codigo }}"
+                            aria-label="Preencher o valor restante em {{ f.nome }}">Restante</button>
+                </div>
+            </div>
+            {% endfor %}
+            <p class="resumo-recebimentos" id="resumo-recebimentos" role="status" aria-live="polite"></p>
+        </div>
+        <label for="obs">Observação (opcional)</label>
+        <input type="text" id="obs" maxlength="255" placeholder="Ex.: sem cebola">
+        <button id="finalizar" class="btn-finalizar" disabled>Finalizar venda</button>
+        <p id="msg" class="msg"></p>
+    </aside>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+{% if turno %}
+<script>
+const fmt = v => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+
+// Aba virtual de pizza meio a meio: reaproveita os sabores da seção Pizzas do cadastro,
+// sem duplicar produto (secao_itens.codpro é único, um produto vive em uma seção só).
+const SECAO_PIZZAS = 'Pizzas';
+const ABA_MEIO_A_MEIO = 'Meio a Meio';
+
+let produtos = [];
+let categoriaAtiva = 'Todas';
+let meioSabor = null;       // 1º sabor já escolhido, esperando o 2º
+const carrinho = new Map(); // chave do item -> {produto, qtd}
+
+const grade = document.getElementById('grade');
+const avisoMeio = document.getElementById('mm-aviso');
+const abas = document.getElementById('abas');
+const busca = document.getElementById('busca');
+const itensEl = document.getElementById('itens-carrinho');
+const totalEl = document.getElementById('total');
+const btnFinalizar = document.getElementById('finalizar');
+const msg = document.getElementById('msg');
+const dividirPagamento = document.getElementById('dividir-pagamento');
+const camposRecebimento = [...document.querySelectorAll('input[data-forma]')];
+const resumoRecebimentos = document.getElementById('resumo-recebimentos');
+let enviando = false;
+
+const totalCentavos = () => [...carrinho.values()].reduce(
+    (soma, { produto, qtd }) => soma + Math.round(produto.preco * 100) * qtd, 0);
+
+function lerCentavos(texto) {
+    let valor = texto.trim();
+    if (!valor) return 0;
+    if (/^\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?$/.test(valor)) valor = valor.replace(/\./g, '');
+    valor = valor.replace(',', '.');
+    if (!/^\d+(?:\.\d{1,2})?$/.test(valor)) return null;
+    const [reais, centavos = ''] = valor.split('.');
+    const inteiro = Number(reais) * 100 + Number(centavos.padEnd(2, '0'));
+    return Number.isSafeInteger(inteiro) && inteiro <= 9999999999 ? inteiro : null;
+}
+
+function obterRecebimentos() {
+    if (!dividirPagamento.checked) {
+        const codigo = Number(document.getElementById('forma').value);
+        return codigo ? [{ forma_codigo: codigo, valor: (totalCentavos() / 100).toFixed(2) }] : [];
+    }
+    const recebimentos = [];
+    for (const campo of camposRecebimento) {
+        const centavos = lerCentavos(campo.value);
+        if (centavos === null) return null;
+        if (centavos > 0) recebimentos.push({ forma_codigo: Number(campo.dataset.forma), valor: (centavos / 100).toFixed(2) });
+    }
+    return recebimentos;
+}
+
+function atualizarPagamento() {
+    const total = totalCentavos();
+    const recebimentos = obterRecebimentos();
+    const informado = recebimentos ? recebimentos.reduce((soma, r) => soma + lerCentavos(r.valor), 0) : 0;
+    const saldo = total - informado;
+    if (dividirPagamento.checked) {
+        resumoRecebimentos.className = 'resumo-recebimentos' + (recebimentos && saldo === 0 ? ' ok' : ' erro');
+        if (!recebimentos) {
+            resumoRecebimentos.textContent = 'Informe valores válidos, como 50,00.';
+        } else if (saldo > 0) {
+            resumoRecebimentos.textContent = `Informado: ${fmt(informado / 100)} · Falta: ${fmt(saldo / 100)}`;
+        } else if (saldo < 0) {
+            resumoRecebimentos.textContent = `Informado: ${fmt(informado / 100)} · Acima do total: ${fmt(-saldo / 100)}`;
+        } else {
+            resumoRecebimentos.textContent = `Pagamentos conferem: ${fmt(informado / 100)}`;
+        }
+    }
+    btnFinalizar.disabled = enviando || total <= 0 || !recebimentos || !recebimentos.length || saldo !== 0;
+}
+
+dividirPagamento.addEventListener('change', () => {
+    document.getElementById('pagamento-unico').hidden = dividirPagamento.checked;
+    document.getElementById('pagamentos-divididos').hidden = !dividirPagamento.checked;
+    atualizarPagamento();
+});
+camposRecebimento.forEach(campo => campo.addEventListener('input', atualizarPagamento));
+document.getElementById('forma').addEventListener('change', atualizarPagamento);
+document.querySelectorAll('.btn-restante').forEach(botao => {
+    botao.addEventListener('click', () => {
+        const campo = camposRecebimento.find(c => c.dataset.forma === botao.dataset.forma);
+        const outros = camposRecebimento.filter(c => c !== campo).map(c => lerCentavos(c.value));
+        if (outros.some(v => v === null)) return;
+        const restante = Math.max(0, totalCentavos() - outros.reduce((soma, v) => soma + v, 0));
+        campo.value = (restante / 100).toFixed(2).replace('.', ',');
+        campo.focus();
+        atualizarPagamento();
+    });
+});
+
+// O cardápio é recarregado do servidor de tempos em tempos: preço, descrição e
+// produto novo cadastrado no sysloja aparecem sem recarregar a página nem reiniciar o sistema.
+const INTERVALO_PRODUTOS = 60000;
+let produtosJson = '';
+
+function carregarProdutos() {
+    return fetch('/api/produtos')
+        .then(r => r.json())
+        .then(lista => {
+            const bruto = JSON.stringify(lista);
+            if (bruto === produtosJson) return;  // nada mudou: não redesenha a grade
+            produtosJson = bruto;
+            produtos = lista;
+            meioSabor = null;  // cardápio mudou: sabor escolhido pela metade pode estar com preço velho
+            montarAbas();
+            renderGrade();
+        });
+}
+
+carregarProdutos()
+    .catch(() => { grade.innerHTML = '<p class="vazio">Erro ao carregar produtos.</p>'; });
+// Falha numa atualização é silenciosa: o cardápio que já está na tela continua valendo
+setInterval(() => carregarProdutos().catch(() => {}), INTERVALO_PRODUTOS);
+
+const pizzas = () => produtos.filter(p => p.categoria === SECAO_PIZZAS);
+
+function montarAbas() {
+    // produtos já chegam na ordem das seções do cadastro
+    const nomes = ['Todas'];
+    [...new Set(produtos.map(p => p.categoria))].forEach(cat => {
+        nomes.push(cat);
+        // Meio a Meio entra logo depois de Pizzas, e só se houver sabor pra combinar
+        if (cat === SECAO_PIZZAS && pizzas().length >= 2) nomes.push(ABA_MEIO_A_MEIO);
+    });
+    // Seção que saiu do cadastro não pode continuar selecionada
+    if (!nomes.includes(categoriaAtiva)) categoriaAtiva = 'Todas';
+    abas.innerHTML = '';
+    nomes.forEach(cat => {
+        const b = document.createElement('button');
+        b.textContent = cat;
+        b.className = cat === categoriaAtiva ? 'aba ativa' : 'aba';
+        b.onclick = () => {
+            categoriaAtiva = cat;
+            meioSabor = null;  // trocar de aba cancela a meio a meio começada
+            document.querySelectorAll('.aba').forEach(x => x.classList.remove('ativa'));
+            b.classList.add('ativa');
+            renderGrade();
+        };
+        abas.appendChild(b);
+    });
+}
+
+function cardProduto(p) {
+    const card = document.createElement('button');
+    card.className = 'card-produto';
+    if (meioSabor && meioSabor.codpro === p.codpro) card.classList.add('escolhido');
+    card.innerHTML = `<span class="desc">${p.descricao}</span>
+                      <span class="cat">${p.categoria}</span>
+                      <span class="preco">${fmt(p.preco)}</span>`;
+    card.onclick = () => (categoriaAtiva === ABA_MEIO_A_MEIO ? escolherMeio(p) : adicionar(p));
+    return card;
+}
+
+/* ---- Pizza meio a meio ---- */
+
+function escolherMeio(p) {
+    if (!meioSabor) {          // 1º clique: guarda o sabor e espera o segundo
+        meioSabor = p;
+        renderGrade();
+        return;
+    }
+    const primeiro = meioSabor;
+    meioSabor = null;
+    // Mesmo sabor clicado duas vezes é pizza inteira, não meio a meio
+    adicionar(primeiro.codpro === p.codpro ? p : montarMeioAMeio(primeiro, p));
+    renderGrade();
+}
+
+function montarMeioAMeio(a, b) {
+    // Sabores em ordem alfabética: calabresa+portuguesa e portuguesa+calabresa viram o mesmo item
+    const [x, y] = [a, b].sort((m, n) => m.descricao.localeCompare(n.descricao, 'pt-BR'));
+    const caro = a.preco >= b.preco ? a : b;
+    return {
+        chave: `mm:${x.codpro}-${y.codpro}`,
+        codpro: caro.codpro,   // código da mais cara: é ele que vai pra pré-venda do sysloja
+        descricao: `1/2 ${x.descricao} + 1/2 ${y.descricao}`,
+        categoria: caro.categoria,
+        preco: caro.preco,     // vale o preço da mais cara
+    };
+}
+
+function renderAvisoMeio() {
+    if (categoriaAtiva !== ABA_MEIO_A_MEIO) {
+        avisoMeio.hidden = true;
+        return;
+    }
+    avisoMeio.hidden = false;
+    if (!meioSabor) {
+        avisoMeio.innerHTML = 'Pizza meio a meio: escolha o <strong>1º sabor</strong>.';
+        return;
+    }
+    avisoMeio.innerHTML = `1º sabor: <strong>${meioSabor.descricao}</strong> — escolha o
+                           <strong>2º sabor</strong>. Vale o preço da mais cara. `;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mm-cancelar';
+    btn.textContent = 'cancelar';
+    btn.onclick = () => { meioSabor = null; renderGrade(); };
+    avisoMeio.appendChild(btn);
+}
+
+function renderGrade() {
+    const termo = busca.value.trim().toUpperCase();
+    const meioAtivo = categoriaAtiva === ABA_MEIO_A_MEIO;
+    // Na aba meio a meio só existem pizzas — inclusive na busca
+    const base = meioAtivo ? pizzas() : produtos;
+    grade.innerHTML = '';
+    renderAvisoMeio();
+
+    // Busca ignora a aba ativa: encontra qualquer produto de qualquer seção
+    if (termo) {
+        const achados = base.filter(p => p.descricao.toUpperCase().includes(termo));
+        if (!achados.length) grade.innerHTML = '<p class="vazio">Nenhum produto encontrado.</p>';
+        achados.forEach(p => grade.appendChild(cardProduto(p)));
+        return;
+    }
+
+    // Produtos já chegam na ordem das seções e em ordem alfabética
+    const visiveis = base.filter(p =>
+        meioAtivo || categoriaAtiva === 'Todas' || p.categoria === categoriaAtiva);
+    if (!visiveis.length) {
+        grade.innerHTML = '<p class="vazio">Nenhum produto encontrado.</p>';
+        return;
+    }
+    visiveis.forEach(p => grade.appendChild(cardProduto(p)));
+}
+
+busca.addEventListener('input', renderGrade);
+
+// Meio a meio traz chave própria: não se mistura no carrinho com a pizza inteira do mesmo código
+const chaveDe = p => p.chave || `p${p.codpro}`;
+
+function adicionar(p) {
+    if (enviando) return;
+    const chave = chaveDe(p);
+    const atual = carrinho.get(chave);
+    carrinho.set(chave, { produto: p, qtd: atual ? atual.qtd + 1 : 1 });
+    renderCarrinho();
+}
+
+function alterarQtd(chave, delta) {
+    if (enviando) return;
+    const item = carrinho.get(chave);
+    if (!item) return;
+    item.qtd += delta;
+    if (item.qtd <= 0) carrinho.delete(chave);
+    renderCarrinho();
+}
+
+function renderCarrinho() {
+    if (carrinho.size === 0) {
+        itensEl.innerHTML = '<p class="vazio">Nenhum item.</p>';
+        totalEl.textContent = fmt(0);
+        atualizarPagamento();
+        return;
+    }
+    itensEl.innerHTML = '';
+    let total = 0;
+    carrinho.forEach(({ produto, qtd }, chave) => {
+        total += Math.round(produto.preco * 100) * qtd;
+        const linha = document.createElement('div');
+        linha.className = 'item-carrinho';
+        linha.innerHTML = `
+            <span class="item-desc">${produto.descricao}</span>
+            <div class="item-controles">
+                <button aria-label="Diminuir">−</button>
+                <span>${qtd}</span>
+                <button aria-label="Aumentar">+</button>
+                <span class="item-sub">${fmt(produto.preco * qtd)}</span>
+            </div>`;
+        const [menos, mais] = linha.querySelectorAll('button');
+        menos.onclick = () => alterarQtd(chave, -1);
+        mais.onclick = () => alterarQtd(chave, +1);
+        itensEl.appendChild(linha);
+    });
+    totalEl.textContent = fmt(total / 100);
+    atualizarPagamento();
+}
+
+btnFinalizar.addEventListener('click', () => {
+    atualizarPagamento();
+    if (btnFinalizar.disabled) return;
+    const recebimentos = obterRecebimentos();
+    enviando = true;
+    atualizarPagamento();
+    msg.textContent = '';
+    const itens = [...carrinho.values()].map(({ produto, qtd }) => ({
+        codpro: produto.codpro,
+        descricao: produto.descricao,
+        categoria: produto.categoria,
+        qtd,
+        preco_unit: produto.preco,
+    }));
+    fetch('/api/vendas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            itens,
+            recebimentos,
+            observacao: document.getElementById('obs').value || null,
+        }),
+    })
+    .then(r => r.json().then(d => ({ ok: r.ok, d })))
+    .then(({ ok, d }) => {
+        if (!ok) throw new Error(d.erro || 'Falha ao registrar.');
+        msg.className = 'msg ok';
+        msg.textContent = `Venda #${d.venda_id} registrada — ${fmt(d.total)}`;
+        carrinho.clear();
+        camposRecebimento.forEach(campo => { campo.value = ''; });
+        dividirPagamento.checked = false;
+        document.getElementById('pagamento-unico').hidden = false;
+        document.getElementById('pagamentos-divididos').hidden = true;
+        document.getElementById('obs').value = '';
+        renderCarrinho();
+    })
+    .catch(e => {
+        msg.className = 'msg erro';
+        msg.textContent = e.message;
+    })
+    .finally(() => {
+        enviando = false;
+        atualizarPagamento();
+    });
+});
+</script>
+{% endif %}
+{% endblock %}

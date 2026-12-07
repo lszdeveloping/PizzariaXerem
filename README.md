@@ -1,0 +1,71 @@
+# Sistema de vendas do Empório do Xerém
+
+PDV em Flask e MySQL, com pedidos da cozinha, turnos, pagamentos divididos e integração de pré-vendas com o SysLoja.
+
+## Atualização pelo GitHub
+
+Depois da configuração inicial, o computador da pizzaria verifica a branch configurada sempre que o programa é iniciado. Se houver um commit diferente, baixa os arquivos, valida o pacote, prepara as dependências e guarda um backup antes de aplicar. Não é necessário instalar Git no computador da pizzaria.
+
+Um `commit` feito somente no seu computador ainda não está disponível para a pizzaria. É preciso enviar com `git push`.
+
+## Preparar o repositório
+
+Crie um repositório vazio no GitHub, preferencialmente privado. Configure `atualizacao.json` com o nome real:
+
+```json
+{
+  "repositorio": "SEU_USUARIO/SEU_REPOSITORIO",
+  "branch": "main",
+  "ativado": true
+}
+```
+
+Na pasta de desenvolvimento, o primeiro envio usa:
+
+```powershell
+git remote add origin https://github.com/SEU_USUARIO/SEU_REPOSITORIO.git
+git push -u origin main
+```
+
+Para enviar alterações seguintes:
+
+```powershell
+git add .
+git commit -m "Descreva a alteração"
+git push
+```
+
+As pastas com `.git` são tratadas como desenvolvimento e não são sobrescritas pelo atualizador. O Git ignora credenciais locais, tokens, backups, ambientes Python, logs e arquivos de banco de dados.
+
+## Configurar o computador da pizzaria uma vez
+
+1. Instale Python 3.10 ou superior; a versão 3.12 é usada nos testes. Marque a opção de adicioná-lo ao PATH.
+2. Copie a instalação atualizada para a pizzaria, sem a pasta `.git`. Essa é a transferência inicial; as próximas versões vêm pelo GitHub.
+3. Mantenha `config.local.json` nesse computador com os dados corretos do MySQL. Ele não vai para o GitHub. Para uma instalação nova, copie `config.exemplo.json` para `config.local.json` e preencha os valores. O iniciador também preserva configurações de instalações antigas quando elas ainda estão no formato original de `config.py`.
+4. Execute `python configurar_atualizacao.py`, informe o repositório e a branch. Para repositório privado, informe um token de leitura restrito ao repositório, com **Contents: Read-only**. O token é digitado sem aparecer na tela e fica em `atualizacao.local.json`, ignorado pelo Git. Repositório público dispensa token. Também é possível usar a variável de ambiente `PIZZARIA_GITHUB_TOKEN`.
+5. Abra `Iniciar Sistema.bat`. A primeira execução precisa de internet para instalar as dependências. Deixe a janela do servidor aberta enquanto usa o sistema.
+
+As formas de pagamento, vendas e pedidos continuam no MySQL. Configurações locais e `static/logo.png` são preservados nas atualizações.
+
+## Abertura e recuperação
+
+Se o servidor já estiver aberto, o iniciador apenas abre o navegador; nenhum arquivo é atualizado durante o atendimento. Para buscar uma versão nova, encerre o servidor e abra o programa novamente.
+
+Se a consulta ao GitHub ou a preparação da atualização falhar, os arquivos da versão instalada são mantidos. Com o ambiente já preparado, ela pode iniciar sem internet, desde que o MySQL esteja acessível.
+
+Backups dos arquivos anteriores ficam em `.backups/atualizacao-*.zip`. Uma falha durante a cópia restaura esses arquivos. Se houver interrupção de energia durante a aplicação, a próxima abertura tenta recuperar a versão anterior antes de continuar. Se a recuperação falhar, a abertura é interrompida para evitar iniciar arquivos de versões diferentes.
+
+O backup de arquivos não restaura alterações no MySQL. Mudanças futuras no esquema do banco devem manter compatibilidade com a versão anterior ou ter um procedimento próprio de migração e recuperação.
+
+Os logs do servidor ficam em `.runtime/servidor.log`. Para desativar a atualização em um computador, defina `"ativado": false` em `atualizacao.local.json`.
+
+O download usa a [API oficial de arquivos do GitHub](https://docs.github.com/en/rest/repos/contents#download-a-repository-archive-zip), sempre fixando o commit consultado. As permissões de leitura são descritas na mesma documentação.
+
+## Testes
+
+```powershell
+python -m pip install -r requirements.txt
+python -m unittest discover -s tests -v
+```
+
+Os testes usam bancos e instalações temporárias. Não precisam acessar o MySQL da operação.

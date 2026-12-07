@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv/
+.runtime/
+.backups/
+.pytest_cache/
+config.local.json
+atualizacao.local.json
+.env
+.env.*
+!.env.example
+*.log
+*.sql
+*.sqlite*
+*.db
+static/logo.png

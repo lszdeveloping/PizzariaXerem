@@ -1,0 +1,162 @@
+{% extends 'base.html' %}
+{% set pagina = 'dashboard' %}
+{% block titulo %}Dashboard — Empório do Xerém{% endblock %}
+
+{% block conteudo %}
+<div class="dash-topo">
+    <h1>Dashboard</h1>
+    <div class="abas" id="periodos">
+        <button class="aba" data-dias="7">7 dias</button>
+        <button class="aba ativa" data-dias="30">30 dias</button>
+        <button class="aba" data-dias="90">90 dias</button>
+    </div>
+</div>
+
+<div class="cartoes">
+    <div class="cartao"><span class="rotulo">Hoje</span><span class="valor" id="kpi-hoje">—</span><span class="sub" id="kpi-hoje-qtd"></span></div>
+    <div class="cartao"><span class="rotulo">Faturamento no período</span><span class="valor" id="kpi-periodo">—</span><span class="sub" id="kpi-periodo-qtd"></span></div>
+    <div class="cartao"><span class="rotulo">Ticket médio</span><span class="valor" id="kpi-ticket">—</span></div>
+</div>
+
+<div class="dash-grade">
+    <div class="painel-grafico largo">
+        <h2>Faturamento por dia</h2>
+        <canvas id="graf-dia"></canvas>
+    </div>
+    <div class="painel-grafico">
+        <h2>Top 10 produtos (unidades)</h2>
+        <canvas id="graf-top"></canvas>
+    </div>
+    <div class="painel-grafico">
+        <h2>Faturamento por categoria</h2>
+        <canvas id="graf-cat"></canvas>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='chart.umd.js') }}"></script>
+<script>
+const fmt = v => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+
+// Paleta validada (dataviz) — cor segue a entidade, ordem fixa.
+// Seções novas criadas no Cadastro caem no coringa neutro.
+const CORES_CATEGORIA = {
+    'Pizzas':   '#1B66D6',
+    'Esfihas':  '#1baf7a',
+    'Beirutes': '#eda100',
+    'Bebidas':  '#008300',
+    'Lanches':  '#4a3aa7',
+};
+const AZUL = '#1B66D6';      /* azul do logo */
+const INK = '#5C7396';       /* muted do tema */
+const GRADE = '#E7EFFA';     /* hairline azulada */
+const EIXO = '#C9DDF8';
+
+Chart.defaults.font.family = "'Karla', system-ui, -apple-system, 'Segoe UI', sans-serif";
+Chart.defaults.color = INK;
+
+let graficos = [];
+
+function criarGraficos(d) {
+    graficos.forEach(g => g.destroy());
+    graficos = [];
+
+    document.getElementById('kpi-hoje').textContent = fmt(d.kpis.hoje_total);
+    document.getElementById('kpi-hoje-qtd').textContent = d.kpis.hoje_qtd + ' venda(s)';
+    document.getElementById('kpi-periodo').textContent = fmt(d.kpis.periodo_total);
+    document.getElementById('kpi-periodo-qtd').textContent = d.kpis.periodo_qtd + ' venda(s)';
+    document.getElementById('kpi-ticket').textContent = fmt(d.kpis.ticket_medio);
+
+    const eixos = {
+        x: { grid: { display: false }, border: { color: EIXO } },
+        y: { grid: { color: GRADE }, border: { display: false }, beginAtZero: true },
+    };
+
+    graficos.push(new Chart(document.getElementById('graf-dia'), {
+        type: 'line',
+        data: {
+            labels: d.por_dia.map(x => x.dia),
+            datasets: [{
+                label: 'Faturamento',
+                data: d.por_dia.map(x => x.total),
+                borderColor: AZUL,
+                backgroundColor: AZUL,
+                borderWidth: 2,
+                pointRadius: 4,
+                tension: 0.15,
+            }],
+        },
+        options: {
+            plugins: {
+                legend: { display: false },
+                tooltip: { callbacks: { label: c => fmt(c.parsed.y) + ' · ' + d.por_dia[c.dataIndex].vendas + ' venda(s)' } },
+            },
+            scales: { ...eixos, y: { ...eixos.y, ticks: { callback: v => 'R$ ' + v } } },
+        },
+    }));
+
+    graficos.push(new Chart(document.getElementById('graf-top'), {
+        type: 'bar',
+        data: {
+            labels: d.top_produtos.map(x => x.descricao),
+            datasets: [{
+                label: 'Unidades',
+                data: d.top_produtos.map(x => x.qtd),
+                backgroundColor: AZUL,
+                borderRadius: 4,
+                barThickness: 14,
+            }],
+        },
+        options: {
+            indexAxis: 'y',
+            plugins: {
+                legend: { display: false },
+                tooltip: { callbacks: { label: c => c.parsed.x + ' un · ' + fmt(d.top_produtos[c.dataIndex].total) } },
+            },
+            scales: {
+                x: { grid: { color: GRADE }, border: { display: false }, beginAtZero: true, ticks: { precision: 0 } },
+                y: { grid: { display: false }, border: { color: EIXO } },
+            },
+        },
+    }));
+
+    graficos.push(new Chart(document.getElementById('graf-cat'), {
+        type: 'bar',
+        data: {
+            labels: d.por_categoria.map(x => x.categoria),
+            datasets: [{
+                label: 'Faturamento',
+                data: d.por_categoria.map(x => x.total),
+                backgroundColor: d.por_categoria.map(x => CORES_CATEGORIA[x.categoria] || '#898781'),
+                borderRadius: 4,
+                barThickness: 28,
+            }],
+        },
+        options: {
+            plugins: {
+                legend: { display: false },
+                tooltip: { callbacks: { label: c => fmt(c.parsed.y) + ' · ' + d.por_categoria[c.dataIndex].qtd + ' item(ns)' } },
+            },
+            scales: { ...eixos, y: { ...eixos.y, ticks: { callback: v => 'R$ ' + v } } },
+        },
+    }));
+}
+
+function carregar(dias) {
+    fetch('/api/dashboard?dias=' + dias)
+        .then(r => r.json())
+        .then(criarGraficos);
+}
+
+document.querySelectorAll('#periodos .aba').forEach(b => {
+    b.onclick = () => {
+        document.querySelectorAll('#periodos .aba').forEach(x => x.classList.remove('ativa'));
+        b.classList.add('ativa');
+        carregar(b.dataset.dias);
+    };
+});
+
+carregar(30);
+</script>
+{% endblock %}
