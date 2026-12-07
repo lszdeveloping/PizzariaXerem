@@ -168,10 +168,15 @@ h2 { font-size: 1.05rem; font-weight: 700; margin: var(--esp-3) 0 var(--esp-1); 
     align-self: start;
     position: sticky;
     top: 70px;
+    max-height: calc(100vh - 86px);
+    max-height: calc(100dvh - 86px);
+    overflow-y: auto;
+    scrollbar-gutter: stable;
     display: flex;
     flex-direction: column;
     gap: 0.7rem;
 }
+.carrinho > * { flex-shrink: 0; }
 .carrinho h2 { margin: 0; }
 .itens-carrinho { max-height: 42vh; overflow-y: auto; }
 .item-carrinho { padding: 0.5rem 0; border-bottom: 1px solid var(--grade); }
@@ -609,7 +614,7 @@ h2 { font-size: 1.05rem; font-weight: 700; margin: var(--esp-3) 0 var(--esp-1); 
 @media (max-width: 900px) {
     main { padding: var(--esp-2); }
     .pdv { grid-template-columns: 1fr; }
-    .carrinho { position: static; }
+    .carrinho { position: static; max-height: none; overflow: visible; scrollbar-gutter: auto; }
     .dash-grade, .cad-formularios { grid-template-columns: 1fr; }
     .navbar { flex-direction: column; gap: var(--esp-1); padding-bottom: var(--esp-1); }
     .navbar .links { max-width: 100%; overflow-x: auto; }
