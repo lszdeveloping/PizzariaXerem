@@ -875,7 +875,7 @@ def _validar_vendas_envio(cur, vendas):
 
 
 def _coluna_identificacao_prevenda(cur):
-    """Exige o campo próprio de identificação; o nome do cliente não é usado como marcador."""
+    """Localiza um campo próprio quando existe; não altera o esquema do SysLoja."""
     cur.execute("""
         SELECT COLUMN_NAME, DATA_TYPE FROM information_schema.COLUMNS
         WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s
@@ -887,12 +887,13 @@ def _coluna_identificacao_prevenda(cur):
     for candidato in ('identificador', 'identificacao', 'identificação'):
         if candidato in colunas:
             return colunas[candidato]
-    raise ValueError('Campo textual de identificador não localizado em sysloja.orcament. '
-                     'Confira o nome da coluna de identificador no banco do SysLoja antes de enviar.')
+    return None
 
 
 def _identificar_prevenda(cur, nro_orc, coluna_identificacao):
     """Marca somente a pré-venda criada ou conferida neste envio."""
+    if not coluna_identificacao:
+        return
     coluna = coluna_identificacao.replace('`', '``')
     cur.execute(f"UPDATE {DB_SYSLOJA}.orcament SET `{coluna}` = %s WHERE NroOrc = %s",
                 (IDENTIFICADOR_PREVENDA, nro_orc))
@@ -900,15 +901,18 @@ def _identificar_prevenda(cur, nro_orc, coluna_identificacao):
 
 def _conferir_prevenda(cur, nro_orc, turno_id, coluna_identificacao, permitir_sem_identificador=False):
     """Confere o destino por forma e valor; o total geral sozinho não detecta trocas."""
-    coluna = coluna_identificacao.replace('`', '``')
+    campo_identificador = ''
+    if coluna_identificacao:
+        coluna = coluna_identificacao.replace('`', '``')
+        campo_identificador = f', `{coluna}`'
     cur.execute(f"""
-        SELECT TotOrc, NomUsu, `{coluna}` FROM {DB_SYSLOJA}.orcament
+        SELECT TotOrc, NomUsu{campo_identificador} FROM {DB_SYSLOJA}.orcament
         WHERE NroOrc = %s FOR UPDATE
     """, (nro_orc,))
     cabecalho = cur.fetchone()
-    identificador = (cabecalho[2] or '').strip().upper() if cabecalho else ''
+    identificador = (cabecalho[2] or '').strip().upper() if cabecalho and coluna_identificacao else ''
     if (not cabecalho or (cabecalho[1] or '').strip().upper() != USUARIO_PREVENDA
-            or (identificador != IDENTIFICADOR_PREVENDA
+            or (coluna_identificacao and identificador != IDENTIFICADOR_PREVENDA
                 and not (permitir_sem_identificador and not identificador))):
         raise ValueError(f'Pré-venda SysLoja #{nro_orc}: identificação alterada; confira antes de enviar.')
     cur.execute("""
@@ -1115,14 +1119,19 @@ def enviar_prevendas(turno_id, _tentativa=1):
                 nro_orc = int(cur.fetchone()[0])
                 vendas_na_prevenda = len(g['ids'])
 
-                coluna = coluna_identificacao.replace('`', '``')
+                campo_identificador, valor_identificador = '', ''
+                parametros = [nro_orc, total, USUARIO_PREVENDA,
+                              _obs_prevenda(turno_id, g['forma'], len(g['ids']))]
+                if coluna_identificacao:
+                    coluna = coluna_identificacao.replace('`', '``')
+                    campo_identificador, valor_identificador = f', `{coluna}`', ', %s'
+                    parametros.append(IDENTIFICADOR_PREVENDA)
                 cur.execute(f"""
                     INSERT INTO {DB_SYSLOJA}.orcament
                         (NroOrc, DatOrc, HorOrc, TotOrc, ValDes, PerDes, ValDesAuto,
-                         ValDesDig, NomUsu, TipoPreco, Obs, `{coluna}`)
-                    VALUES (%s, CURDATE(), CURTIME(), %s, 0, 0, 0, 0, %s, 0, %s, %s)
-                """, (nro_orc, total, USUARIO_PREVENDA,
-                      _obs_prevenda(turno_id, g['forma'], len(g['ids'])), IDENTIFICADOR_PREVENDA))
+                         ValDesDig, NomUsu, TipoPreco, Obs{campo_identificador})
+                    VALUES (%s, CURDATE(), CURTIME(), %s, 0, 0, 0, 0, %s, 0, %s{valor_identificador})
+                """, parametros)
 
                 cur.executemany(f"""
                     INSERT INTO {DB_SYSLOJA}.orca_ite
@@ -1152,6 +1161,7 @@ def enviar_prevendas(turno_id, _tentativa=1):
                 'itens': len(itens),
                 'total': float(total),
                 'mesclada': mesclada,
+                'identificador_gravado': bool(coluna_identificacao),
                 'recebimentos': [
                     {'codigo': c, 'forma': nomes_formas[c], 'valor': float(v)}
                     for c, v in recebimentos

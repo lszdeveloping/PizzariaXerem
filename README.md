@@ -56,13 +56,16 @@ O download usa a [API oficial de arquivos do GitHub](https://docs.github.com/en/
 
 ## Recebimentos no SysLoja
 
-As pré-vendas enviadas pelo PDV levam `PIZZARIA` no campo próprio de **Identificador**
-da tabela `orcament`, já na criação. O campo **Nome do Cliente** não é usado como marcador
-e nomes existentes são preservados. O programa consulta as colunas existentes
-(`Identificador` ou `Identificacao`) sem alterar a estrutura do banco do SysLoja.
-Se não localizar um campo textual de identificador, interrompe o envio e informa o motivo.
-Pré-vendas antigas desta integração sem identificador recebem a marca no próximo
-acúmulo de vendas, após a conferência dos dados; outras pré-vendas não são renomeadas em lote.
+O esquema de 24 campos informado pela pizzaria não possui `Identificador` ou `Identificacao`
+em `orcament`. A ausência dessas colunas não impede o envio das pré-vendas. `NomUsu`
+continua recebendo `PIZZARIA`, e as observações identificam o turno e a forma de pagamento.
+O vínculo da coluna **Identificador** exibida na pesquisa do SysLoja ainda precisa ser
+confirmado; o resultado do envio informa essa pendência.
+
+Se existir um campo textual próprio `Identificador` ou `Identificacao`, ele recebe
+`PIZZARIA` na criação e no próximo acúmulo de vendas conferidas. O programa não altera
+a estrutura do banco do SysLoja nem usa **Nome do Cliente** ou **Origem** como marcador.
+Nomes de clientes existentes são preservados.
 
 No envio ao SysLoja, o PDV utiliza `01 DINHEIRO`, `02 CARTOES`, `03 GETNET` e `04 PIX`,
 com os nomes e a situação ativa consultados em `cdfrecto`. Os meios `05 VENDA A PRAZO`
