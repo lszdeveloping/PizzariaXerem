@@ -892,9 +892,17 @@ def _conferir_prevenda(cur, nro_orc, turno_id, permitir_identificador_legado=Fal
     """, (nro_orc,))
     origens = cur.fetchall()
     total = sum((dinheiro(v) for _, _, _, v, _ in origens), Decimal('0'))
-    if (not origens or any(t != turno_id for *_, t in origens)
-            or preco_produto(cabecalho[0]) != total):
-        raise ValueError(f'Pré-venda SysLoja #{nro_orc}: total ou turno divergente; confira antes de enviar.')
+    if not origens:
+        raise ValueError(f'Pré-venda SysLoja #{nro_orc}: nenhum vínculo com as vendas da pizzaria foi localizado.')
+    if any(t != turno_id for *_, t in origens):
+        turnos = ', '.join(sorted({str(t) if t is not None else 'sem turno' for *_, t in origens}))
+        raise ValueError(f'Pré-venda SysLoja #{nro_orc}: vendas vinculadas aos turnos {turnos}; '
+                         f'o envio atual é do turno {turno_id}. Confira o vínculo antes de enviar.')
+    total_sysloja = preco_produto(cabecalho[0])
+    if total_sysloja != total:
+        valores = f'SysLoja R$ {total_sysloja:.2f}; vendas vinculadas R$ {total:.2f}'.replace('.', ',')
+        raise ValueError(f'Pré-venda SysLoja #{nro_orc}: total divergente ({valores}, turno {turno_id}). '
+                         'Confira antes de enviar.')
     _validar_vendas_envio(cur, [origem[:4] for origem in origens])
     cur.execute("""
         SELECT r.forma_codigo, r.valor FROM venda_recebimentos r
@@ -1015,9 +1023,11 @@ def enviar_prevendas(turno_id, _tentativa=1):
     Garantias contra envio duplicado:
     - Só entram vendas com sysloja_orc IS NULL, travadas com FOR UPDATE — um segundo
       envio simultâneo espera a transação e depois não encontra mais nada pendente.
-    - Transação única: ou grava as pré-vendas E marca as vendas como enviadas, ou nada.
-    - Se o PDV do sysloja pegar o mesmo NroOrc no mesmo instante (chave duplicada),
-      tudo é desfeito e o envio é refeito do zero com número novo (até 3 tentativas).
+    - Grava as pré-vendas e marca as vendas na mesma conexão/transação. A reversão
+      completa em caso de falha depende de todas as tabelas aceitarem transações.
+    - NroOrc vem do AUTO_INCREMENT do SysLoja; números apagados não são calculados
+      novamente com MAX + 1. Uma colisão nos itens/recebimentos desfaz a transação
+      e permite repetir o envio com outro número (até 3 tentativas).
     """
     cn = conectar(DB_PIZZARIA)
     cur = cn.cursor()
@@ -1084,18 +1094,18 @@ def enviar_prevendas(turno_id, _tentativa=1):
                 vendas_na_prevenda = _mesclar_prevenda(
                     cur, nro_orc, codigo, itens, total, turno_id, g['forma'], g['ids'])
             else:
-                # Próximo número de pré-venda (trava a linha de maior NroOrc)
-                cur.execute(f"SELECT COALESCE(MAX(NroOrc), 0) + 1 FROM {DB_SYSLOJA}.orcament FOR UPDATE")
-                nro_orc = int(cur.fetchone()[0])
                 vendas_na_prevenda = len(g['ids'])
 
+                # A tabela real tem NroOrc AUTO_INCREMENT. MAX + 1 reutilizava números
+                # apagados no PDV que ainda eram referenciados pelo histórico local.
                 cur.execute(f"""
                     INSERT INTO {DB_SYSLOJA}.orcament
-                        (NroOrc, DatOrc, HorOrc, TotOrc, ValDes, PerDes, ValDesAuto,
+                        (DatOrc, HorOrc, TotOrc, ValDes, PerDes, ValDesAuto,
                          ValDesDig, NomUsu, TipoPreco, Obs, NomeCliente)
-                    VALUES (%s, CURDATE(), CURTIME(), %s, 0, 0, 0, 0, %s, 0, %s, %s)
-                """, (nro_orc, total, USUARIO_PREVENDA,
+                    VALUES (CURDATE(), CURTIME(), %s, 0, 0, 0, 0, %s, 0, %s, %s)
+                """, (total, USUARIO_PREVENDA,
                       _obs_prevenda(turno_id, g['forma'], len(g['ids'])), IDENTIFICADOR_PREVENDA))
+                nro_orc = int(cur.lastrowid)
 
                 cur.executemany(f"""
                     INSERT INTO {DB_SYSLOJA}.orca_ite
@@ -1133,7 +1143,7 @@ def enviar_prevendas(turno_id, _tentativa=1):
         cn.commit()
         return enviados
     except mysql.connector.IntegrityError:
-        # NroOrc duplicado (corrida com o PDV do sysloja): nada foi gravado; tenta de novo
+        # Colisão nos dados vinculados à pré-venda: desfaz e repete com outro número.
         cn.rollback()
         if _tentativa >= 3:
             raise

@@ -68,6 +68,11 @@ um novo envio, após a conferência de turno, produtos e recebimentos. Identific
 personalizadas são preservadas e impedem acúmulos automáticos até conferência.
 O programa utiliza a estrutura existente, sem exigir ou criar uma coluna `Identificador`.
 
+O número da pré-venda é gerado pelo `AUTO_INCREMENT` de `sysloja.orcament` e obtido
+pela mesma conexão que a criou. O PDV não calcula mais `MAX(NroOrc) + 1`, que podia
+reutilizar um número apagado no SysLoja e misturar seu histórico com vendas novas.
+As conferências de totais e turnos informam separadamente os valores e vínculos divergentes.
+
 No envio ao SysLoja, o PDV utiliza `01 DINHEIRO`, `02 CARTOES`, `03 GETNET` e `04 PIX`,
 com os nomes e a situação ativa consultados em `cdfrecto`. Os meios `05 VENDA A PRAZO`
 e `06 FUNCIONARIOS` não são oferecidos pelo PDV.

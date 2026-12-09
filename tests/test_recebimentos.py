@@ -100,7 +100,7 @@ class BancoMemoria:
             CREATE TABLE sysloja.cdfrecto (Forma INT, DescForma TEXT, Inativo INT);
             INSERT INTO sysloja.cdfrecto VALUES
                 (1, 'DINHEIRO', 0), (2, 'CARTOES', 0), (3, 'GETNET', 0), (4, 'PIX', 0);
-            CREATE TABLE sysloja.orcament (NroOrc INTEGER PRIMARY KEY, DatOrc TEXT,
+            CREATE TABLE sysloja.orcament (NroOrc INTEGER PRIMARY KEY AUTOINCREMENT, DatOrc TEXT,
                 HorOrc TEXT, TotOrc NUMERIC, ValDes NUMERIC, PerDes NUMERIC, CodVen INT,
                 NomUsu TEXT, ValDesAuto NUMERIC, CodCli INT, TipoPreco INT, ValDesDig NUMERIC,
                 NotaFiscal NUMERIC, Modelo TEXT, Serie TEXT, Turno INT, NroVenCxa INT,
@@ -522,6 +522,65 @@ class FluxoRecebimentosTest(unittest.TestCase):
         novo = db.enviar_prevendas(1)[0]
         self.assertNotEqual(novo['nro_orc'], numero)
         self.assertFalse(novo['mesclada'])
+
+    def test_numero_de_prevenda_apagada_nao_e_reutilizado_no_mesmo_turno(self):
+        antiga = self.criar_venda([{'forma_codigo': 1, 'valor': 40}], valor=40)
+        numero = db.enviar_prevendas(1)[0]['nro_orc']
+        for tabela in ('orca_fpg', 'orca_ite', 'orcament'):
+            self.banco.raw.execute(f'DELETE FROM sysloja.{tabela} WHERE NroOrc = ?', (numero,))
+        self.banco.commit()
+        nova = self.criar_venda([{'forma_codigo': 1, 'valor': 30}], valor=30)
+        enviado = db.enviar_prevendas(1)[0]
+        self.assertGreater(enviado['nro_orc'], numero)
+        self.assertEqual(self.consultar('SELECT id, sysloja_orc FROM vendas ORDER BY id'),
+                         [(antiga, numero), (nova, enviado['nro_orc'])])
+        self.assertEqual(self.consultar('SELECT TotOrc FROM sysloja.orcament'), [(30,)])
+        self.assertEqual(self.consultar('SELECT FormaRec, ValRec FROM sysloja.orca_fpg'), [(1, 30)])
+
+    def test_numero_de_prevenda_apagada_nao_mistura_turnos(self):
+        self.criar_venda([{'forma_codigo': 1, 'valor': 40}], valor=40)
+        numero = db.enviar_prevendas(1)[0]['nro_orc']
+        for tabela in ('orca_fpg', 'orca_ite', 'orcament'):
+            self.banco.raw.execute(f'DELETE FROM sysloja.{tabela} WHERE NroOrc = ?', (numero,))
+        self.banco.raw.execute("UPDATE turnos SET fechado_em = '2026-12-07 23:00:00'")
+        self.banco.raw.execute("INSERT INTO turnos VALUES (2, 'Outro caixa', '2026-12-08 18:00:00', NULL)")
+        self.banco.commit()
+        self.criar_venda([{'forma_codigo': 1, 'valor': 30}], valor=30)
+        enviado = db.enviar_prevendas(2)[0]
+        self.assertGreater(enviado['nro_orc'], numero)
+        self.assertEqual(self.consultar('SELECT turno_id, sysloja_orc FROM vendas ORDER BY id'),
+                         [(1, numero), (2, enviado['nro_orc'])])
+        self.assertEqual(self.consultar('SELECT TotOrc FROM sysloja.orcament'), [(30,)])
+
+    def test_envio_respeita_auto_increment_do_sysloja_apos_exclusao(self):
+        self.banco.raw.execute('INSERT INTO sysloja.orcament (NroOrc, TotOrc) VALUES (5271, 0)')
+        self.banco.raw.execute('DELETE FROM sysloja.orcament WHERE NroOrc = 5271')
+        self.banco.commit()
+        self.criar_venda([{'forma_codigo': 1, 'valor': 30}], valor=30)
+        self.assertGreater(db.enviar_prevendas(1)[0]['nro_orc'], 5271)
+
+    def test_divergencia_de_total_informa_valores_de_cada_banco(self):
+        self.criar_venda([{'forma_codigo': 1, 'valor': 40}], valor=40)
+        numero = db.enviar_prevendas(1)[0]['nro_orc']
+        self.banco.raw.execute('UPDATE sysloja.orcament SET TotOrc = 39.99')
+        self.banco.commit()
+        nova = self.criar_venda([{'forma_codigo': 1, 'valor': 30}], valor=30)
+        with self.assertRaisesRegex(ValueError, f'#{numero}.*total divergente.*39,99.*40,00.*turno 1'):
+            db.enviar_prevendas(1)
+        self.assertEqual(self.consultar('SELECT sysloja_orc FROM vendas WHERE id = ?', (nova,)), [(None,)])
+        self.assertEqual(self.consultar('SELECT TotOrc FROM sysloja.orcament'), [(39.99,)])
+
+    def test_divergencia_de_turnos_informa_os_vinculos_encontrados(self):
+        self.criar_venda([{'forma_codigo': 1, 'valor': 40}], valor=40)
+        numero = db.enviar_prevendas(1)[0]['nro_orc']
+        self.banco.raw.execute('''INSERT INTO vendas
+            (total, forma_codigo, forma_pagamento, turno_id, sysloja_orc)
+            VALUES (10, 1, 'DINHEIRO', 2, ?)''', (numero,))
+        self.banco.commit()
+        self.criar_venda([{'forma_codigo': 1, 'valor': 30}], valor=30)
+        with self.assertRaisesRegex(ValueError, f'#{numero}.*turnos 1, 2.*turno 1'):
+            db.enviar_prevendas(1)
+        self.assertEqual(self.consultar('SELECT TotOrc FROM sysloja.orcament'), [(40,)])
 
     def test_falha_nos_recebimentos_desfaz_venda_e_itens(self):
         self.banco.falhar_tabela = 'venda_recebimentos'
