@@ -29,9 +29,6 @@
 {% if enviados %}
 <div class="painel-envio">
     <h2>Enviado ao SysLoja ✓</h2>
-    {% if enviados|selectattr('identificador_gravado', 'equalto', false)|list %}
-    <p class="msg erro">Envio concluído. A identificação na coluna Identificador ainda precisa ter seu vínculo confirmado no SysLoja.</p>
-    {% endif %}
     <table class="tabela">
         <thead><tr><th>Pré-venda</th><th>Recebimentos deste envio</th><th class="num">Vendas</th><th class="num">Itens</th><th class="num">Total</th></tr></thead>
         <tbody>

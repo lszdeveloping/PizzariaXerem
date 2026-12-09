@@ -27,7 +27,7 @@ COMBOS = {
     910: (('Esfihas', 3), ('Bebidas', 1)),  # ESFIHA PROMOCAO 3 MAIS COCA
 }
 USUARIO_PREVENDA = 'PIZZARIA'  # NomUsu gravado nas pré-vendas enviadas
-IDENTIFICADOR_PREVENDA = 'PIZZARIA'  # Identificação visível na pesquisa do SysLoja.
+IDENTIFICADOR_PREVENDA = 'PIZZARIA'  # orcament.NomeCliente aparece como "Identificação" no SysLoja.
 FORMA_DIVIDIDA = 0  # Marcador interno; nunca é enviado como FormaRec ao sysloja.
 
 
@@ -874,46 +874,17 @@ def _validar_vendas_envio(cur, vendas):
     return nomes
 
 
-def _coluna_identificacao_prevenda(cur):
-    """Localiza um campo próprio quando existe; não altera o esquema do SysLoja."""
-    cur.execute("""
-        SELECT COLUMN_NAME, DATA_TYPE FROM information_schema.COLUMNS
-        WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s
-    """, (DB_SYSLOJA, 'orcament'))
-    colunas = {
-        nome.casefold().replace('_', ''): nome for nome, tipo in cur.fetchall()
-        if tipo.casefold().split('(')[0] in ('char', 'varchar', 'tinytext', 'text', 'mediumtext', 'longtext')
-    }
-    for candidato in ('identificador', 'identificacao', 'identificação'):
-        if candidato in colunas:
-            return colunas[candidato]
-    return None
-
-
-def _identificar_prevenda(cur, nro_orc, coluna_identificacao):
-    """Marca somente a pré-venda criada ou conferida neste envio."""
-    if not coluna_identificacao:
-        return
-    coluna = coluna_identificacao.replace('`', '``')
-    cur.execute(f"UPDATE {DB_SYSLOJA}.orcament SET `{coluna}` = %s WHERE NroOrc = %s",
-                (IDENTIFICADOR_PREVENDA, nro_orc))
-
-
-def _conferir_prevenda(cur, nro_orc, turno_id, coluna_identificacao, permitir_sem_identificador=False):
+def _conferir_prevenda(cur, nro_orc, turno_id, permitir_identificador_legado=False):
     """Confere o destino por forma e valor; o total geral sozinho não detecta trocas."""
-    campo_identificador = ''
-    if coluna_identificacao:
-        coluna = coluna_identificacao.replace('`', '``')
-        campo_identificador = f', `{coluna}`'
     cur.execute(f"""
-        SELECT TotOrc, NomUsu{campo_identificador} FROM {DB_SYSLOJA}.orcament
+        SELECT TotOrc, NomUsu, NomeCliente FROM {DB_SYSLOJA}.orcament
         WHERE NroOrc = %s FOR UPDATE
     """, (nro_orc,))
     cabecalho = cur.fetchone()
-    identificador = (cabecalho[2] or '').strip().upper() if cabecalho and coluna_identificacao else ''
+    identificador = (cabecalho[2] or '').strip().upper() if cabecalho else ''
     if (not cabecalho or (cabecalho[1] or '').strip().upper() != USUARIO_PREVENDA
-            or (coluna_identificacao and identificador != IDENTIFICADOR_PREVENDA
-                and not (permitir_sem_identificador and not identificador))):
+            or (identificador != IDENTIFICADOR_PREVENDA
+                and not (permitir_identificador_legado and identificador in ('', 'PIZZARIA XEREM')))):
         raise ValueError(f'Pré-venda SysLoja #{nro_orc}: identificação alterada; confira antes de enviar.')
     cur.execute("""
         SELECT id, forma_codigo, forma_pagamento, total, turno_id
@@ -946,7 +917,7 @@ def _conferir_prevenda(cur, nro_orc, turno_id, coluna_identificacao, permitir_se
         raise ValueError(f'Pré-venda SysLoja #{nro_orc}: total dos produtos divergente; confira antes de enviar.')
 
 
-def _prevenda_do_turno(cur, turno_id, codigo, coluna_identificacao):
+def _prevenda_do_turno(cur, turno_id, codigo):
     """Pré-venda deste turno+forma que ainda está aberta no sysloja (TotOrc > 0), ou None.
     Pré-venda já processada pelo PDV é zerada e não pode mais receber itens."""
     cur.execute("""
@@ -964,7 +935,7 @@ def _prevenda_do_turno(cur, turno_id, codigo, coluna_identificacao):
     """, (nro_orc,))
     if not cur.fetchone():
         return None
-    _conferir_prevenda(cur, nro_orc, turno_id, coluna_identificacao, permitir_sem_identificador=True)
+    _conferir_prevenda(cur, nro_orc, turno_id, permitir_identificador_legado=True)
     return int(nro_orc)
 
 
@@ -1001,9 +972,10 @@ def _mesclar_prevenda(cur, nro_orc, codigo, itens, total, turno_id, forma, ids_n
             proximo_item += 1
 
     cur.execute(f"""
-        UPDATE {DB_SYSLOJA}.orcament SET TotOrc = TotOrc + CAST(%s AS DECIMAL(14,2))
+        UPDATE {DB_SYSLOJA}.orcament
+        SET TotOrc = TotOrc + CAST(%s AS DECIMAL(14,2)), NomeCliente = %s
         WHERE NroOrc = %s
-    """, (total, nro_orc))
+    """, (total, IDENTIFICADOR_PREVENDA, nro_orc))
     cur.execute(f"""
         SELECT 1 FROM {DB_SYSLOJA}.orca_fpg
         WHERE NroOrc = %s AND FormaRec = %s FOR UPDATE
@@ -1064,7 +1036,6 @@ def enviar_prevendas(turno_id, _tentativa=1):
             return []
 
         nomes_formas = _validar_vendas_envio(cur, vendas)
-        coluna_identificacao = _coluna_identificacao_prevenda(cur)
         grupos = {}  # forma_codigo -> {'codigo': código, 'forma': nome, 'ids': [...]}
         divididas = []
         for vid, codigo, nome, _total in vendas:
@@ -1107,31 +1078,24 @@ def enviar_prevendas(turno_id, _tentativa=1):
                 raise ValueError('Os pagamentos da venda não conferem com o total dos itens.')
 
             # Turno já tem pré-venda aberta nessa forma? Então soma nela em vez de criar outra
-            nro_orc = None if dividido else _prevenda_do_turno(cur, turno_id, codigo, coluna_identificacao)
+            nro_orc = None if dividido else _prevenda_do_turno(cur, turno_id, codigo)
             mesclada = nro_orc is not None
             if mesclada:
                 vendas_na_prevenda = _mesclar_prevenda(
                     cur, nro_orc, codigo, itens, total, turno_id, g['forma'], g['ids'])
-                _identificar_prevenda(cur, nro_orc, coluna_identificacao)
             else:
                 # Próximo número de pré-venda (trava a linha de maior NroOrc)
                 cur.execute(f"SELECT COALESCE(MAX(NroOrc), 0) + 1 FROM {DB_SYSLOJA}.orcament FOR UPDATE")
                 nro_orc = int(cur.fetchone()[0])
                 vendas_na_prevenda = len(g['ids'])
 
-                campo_identificador, valor_identificador = '', ''
-                parametros = [nro_orc, total, USUARIO_PREVENDA,
-                              _obs_prevenda(turno_id, g['forma'], len(g['ids']))]
-                if coluna_identificacao:
-                    coluna = coluna_identificacao.replace('`', '``')
-                    campo_identificador, valor_identificador = f', `{coluna}`', ', %s'
-                    parametros.append(IDENTIFICADOR_PREVENDA)
                 cur.execute(f"""
                     INSERT INTO {DB_SYSLOJA}.orcament
                         (NroOrc, DatOrc, HorOrc, TotOrc, ValDes, PerDes, ValDesAuto,
-                         ValDesDig, NomUsu, TipoPreco, Obs{campo_identificador})
-                    VALUES (%s, CURDATE(), CURTIME(), %s, 0, 0, 0, 0, %s, 0, %s{valor_identificador})
-                """, parametros)
+                         ValDesDig, NomUsu, TipoPreco, Obs, NomeCliente)
+                    VALUES (%s, CURDATE(), CURTIME(), %s, 0, 0, 0, 0, %s, 0, %s, %s)
+                """, (nro_orc, total, USUARIO_PREVENDA,
+                      _obs_prevenda(turno_id, g['forma'], len(g['ids'])), IDENTIFICADOR_PREVENDA))
 
                 cur.executemany(f"""
                     INSERT INTO {DB_SYSLOJA}.orca_ite
@@ -1150,7 +1114,7 @@ def enviar_prevendas(turno_id, _tentativa=1):
 
             cur.execute(f"UPDATE vendas SET sysloja_orc = %s WHERE id IN ({placeholders})",
                         [nro_orc] + g['ids'])
-            _conferir_prevenda(cur, nro_orc, turno_id, coluna_identificacao)
+            _conferir_prevenda(cur, nro_orc, turno_id)
 
             enviados.append({
                 'nro_orc': nro_orc,
@@ -1161,7 +1125,6 @@ def enviar_prevendas(turno_id, _tentativa=1):
                 'itens': len(itens),
                 'total': float(total),
                 'mesclada': mesclada,
-                'identificador_gravado': bool(coluna_identificacao),
                 'recebimentos': [
                     {'codigo': c, 'forma': nomes_formas[c], 'valor': float(v)}
                     for c, v in recebimentos

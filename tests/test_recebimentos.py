@@ -33,10 +33,6 @@ class CursorMemoria:
         self.dictionary = dictionary
 
     def execute(self, sql, params=()):
-        if 'FROM information_schema.COLUMNS' in sql:
-            # O SQLite expõe os metadados das colunas por PRAGMA.
-            sql = 'SELECT name, type FROM pragma_table_info(?, ?)'
-            params = (params[1], params[0])
         sql = sql.replace('%s', '?').replace('FOR UPDATE', '')
         sql = sql.replace('START TRANSACTION', 'BEGIN')
         sql = sql.replace('INT AUTO_INCREMENT PRIMARY KEY', 'INTEGER PRIMARY KEY AUTOINCREMENT')
@@ -267,80 +263,68 @@ class FluxoRecebimentosTest(unittest.TestCase):
         self.assertEqual(db.pendentes_envio(1), [])
 
     def test_prevendas_simples_e_divididas_tem_identificacao_pizzaria(self):
-        self.banco.raw.execute('ALTER TABLE sysloja.orcament ADD COLUMN Identificador TEXT')
-        self.banco.commit()
         self.criar_venda()
         self.criar_venda([{'forma_codigo': 3, 'valor': 40}], valor=40)
         db.enviar_prevendas(1)
-        self.assertEqual(self.consultar('SELECT NomeCliente, Identificador FROM sysloja.orcament'),
-                         [(None, 'PIZZARIA'), (None, 'PIZZARIA')])
-
-    def test_preenche_campo_textual_identificacao_quando_existe(self):
-        self.banco.raw.execute('ALTER TABLE sysloja.orcament ADD COLUMN Identificacao VARCHAR(30)')
-        self.banco.commit()
-        self.criar_venda()
-        db.enviar_prevendas(1)
-        self.assertEqual(self.consultar('SELECT NomeCliente, Identificacao FROM sysloja.orcament'),
-                         [(None, 'PIZZARIA')])
-        self.assertEqual(self.consultar('SELECT FormaRec, ValRec FROM sysloja.orca_fpg ORDER BY FormaRec'),
-                         [(1, 50), (2, 50), (4, 30)])
+        self.assertEqual(self.consultar('SELECT NomeCliente, NomUsu, CodCli, Origem FROM sysloja.orcament'),
+                         [('PIZZARIA', 'PIZZARIA', None, None), ('PIZZARIA', 'PIZZARIA', None, None)])
 
     def test_identificador_ja_e_preenchido_no_insert(self):
-        self.banco.raw.execute('ALTER TABLE sysloja.orcament ADD COLUMN Identificador TEXT')
         self.banco.raw.executescript('''CREATE TRIGGER sysloja.exigir_identificador
-            BEFORE INSERT ON orcament WHEN NEW.Identificador IS NULL BEGIN
-                SELECT RAISE(ABORT, 'Identificador deve ser informado no INSERT');
+            BEFORE INSERT ON orcament WHEN NEW.NomeCliente IS NULL OR NEW.NomeCliente <> 'PIZZARIA' BEGIN
+                SELECT RAISE(ABORT, 'Identificacao deve ser informada no INSERT');
             END;''')
         self.criar_venda()
         db.enviar_prevendas(1)
-        self.assertEqual(self.consultar('SELECT Identificador FROM sysloja.orcament'), [('PIZZARIA',)])
+        self.assertEqual(self.consultar('SELECT NomeCliente FROM sysloja.orcament'), [('PIZZARIA',)])
 
-    def test_campo_numerico_nao_recebe_identificador_textual(self):
-        self.banco.raw.execute('ALTER TABLE sysloja.orcament ADD COLUMN Identificacao INT DEFAULT 0')
-        self.banco.commit()
-        self.criar_venda()
-        enviado = db.enviar_prevendas(1)[0]
-        self.assertFalse(enviado['identificador_gravado'])
-        self.assertEqual(self.consultar('SELECT Identificacao, Origem, NomeCliente FROM sysloja.orcament'),
-                         [(0, None, None)])
-
-    def test_estrutura_real_sem_identificador_envia_sem_alterar_nome_cliente_ou_origem(self):
-        self.criar_venda()
-        enviado = db.enviar_prevendas(1)[0]
-        self.assertFalse(enviado['identificador_gravado'])
-        self.assertEqual(self.consultar('SELECT Origem, NomeCliente, NomUsu FROM sysloja.orcament'),
-                         [(None, None, 'PIZZARIA')])
-        self.assertEqual(self.consultar('SELECT FormaRec, ValRec FROM sysloja.orca_fpg ORDER BY FormaRec'),
-                         [(1, 50), (2, 50), (4, 30)])
-        self.assertEqual(db.enviar_prevendas(1), [])
-
-    def test_prevenda_antiga_recebe_identificador_preservando_cliente(self):
-        self.banco.raw.execute('ALTER TABLE sysloja.orcament ADD COLUMN Identificador TEXT')
-        self.banco.commit()
+    def test_identificacao_antiga_e_atualizada_sem_alterar_cliente_vinculado(self):
         self.criar_venda([{'forma_codigo': 3, 'valor': 40}], valor=40)
         numero = db.enviar_prevendas(1)[0]['nro_orc']
-        self.banco.raw.execute("UPDATE sysloja.orcament SET NomeCliente = 'Maria da Silva', Identificador = NULL")
+        self.banco.raw.execute("UPDATE sysloja.orcament SET NomeCliente = 'PIZZARIA XEREM', CodCli = 123, Origem = 7")
         self.banco.commit()
         self.criar_venda([{'forma_codigo': 3, 'valor': 30}], valor=30)
         enviado = db.enviar_prevendas(1)[0]
         self.assertTrue(enviado['mesclada'])
         self.assertEqual(enviado['nro_orc'], numero)
-        self.assertEqual(self.consultar('SELECT NomeCliente, Identificador, TotOrc FROM sysloja.orcament'),
-                         [('Maria da Silva', 'PIZZARIA', 70)])
+        self.assertEqual(self.consultar('SELECT NomeCliente, CodCli, Origem, TotOrc FROM sysloja.orcament'),
+                         [('PIZZARIA', 123, 7, 70)])
+        self.assertEqual(self.consultar('SELECT FormaRec, ValRec FROM sysloja.orca_fpg'), [(3, 70)])
+
+    def test_prevenda_sem_identificacao_recebe_marca_no_proximo_acumulo(self):
+        self.criar_venda([{'forma_codigo': 3, 'valor': 40}], valor=40)
+        numero = db.enviar_prevendas(1)[0]['nro_orc']
+        self.banco.raw.execute('UPDATE sysloja.orcament SET NomeCliente = NULL, CodCli = 321')
+        self.banco.commit()
+        self.criar_venda([{'forma_codigo': 3, 'valor': 30}], valor=30)
+        enviado = db.enviar_prevendas(1)[0]
+        self.assertTrue(enviado['mesclada'])
+        self.assertEqual(enviado['nro_orc'], numero)
+        self.assertEqual(self.consultar('SELECT NomeCliente, CodCli, TotOrc FROM sysloja.orcament'),
+                         [('PIZZARIA', 321, 70)])
         self.assertEqual(self.consultar('SELECT FormaRec, ValRec FROM sysloja.orca_fpg'), [(3, 70)])
 
     def test_identificador_alterado_nao_e_sobrescrito_por_novo_envio(self):
-        self.banco.raw.execute('ALTER TABLE sysloja.orcament ADD COLUMN Identificador TEXT')
-        self.banco.commit()
         self.criar_venda([{'forma_codigo': 3, 'valor': 40}], valor=40)
         db.enviar_prevendas(1)
-        self.banco.raw.execute("UPDATE sysloja.orcament SET Identificador = 'OUTRO', NomeCliente = 'Maria'")
+        self.banco.raw.execute("UPDATE sysloja.orcament SET NomeCliente = 'OUTRO', CodCli = 123")
         self.banco.commit()
         self.criar_venda([{'forma_codigo': 3, 'valor': 30}], valor=30)
         with self.assertRaisesRegex(ValueError, 'identificação'):
             db.enviar_prevendas(1)
-        self.assertEqual(self.consultar('SELECT NomeCliente, Identificador, TotOrc FROM sysloja.orcament'),
-                         [('Maria', 'OUTRO', 40)])
+        self.assertEqual(self.consultar('SELECT NomeCliente, CodCli, TotOrc FROM sysloja.orcament'),
+                         [('OUTRO', 123, 40)])
+
+    def test_identificacao_divergente_no_destino_desfaz_envio(self):
+        self.criar_venda()
+        self.banco.raw.executescript('''CREATE TRIGGER sysloja.alterar_identificacao
+            AFTER INSERT ON orcament BEGIN
+                UPDATE orcament SET NomeCliente = 'OUTRO' WHERE NroOrc = NEW.NroOrc;
+            END;''')
+        with self.assertRaisesRegex(ValueError, 'identificação'):
+            db.enviar_prevendas(1)
+        self.assertEqual(self.consultar('SELECT COUNT(*) FROM sysloja.orcament'), [(0,)])
+        self.assertEqual(self.consultar('SELECT sysloja_orc FROM vendas'), [(None,)])
 
     def test_vendas_divididas_diferentes_nao_se_misturam(self):
         self.criar_venda()

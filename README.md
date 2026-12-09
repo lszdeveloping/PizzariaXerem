@@ -56,16 +56,17 @@ O download usa a [API oficial de arquivos do GitHub](https://docs.github.com/en/
 
 ## Recebimentos no SysLoja
 
-O esquema de 24 campos informado pela pizzaria não possui `Identificador` ou `Identificacao`
-em `orcament`. A ausência dessas colunas não impede o envio das pré-vendas. `NomUsu`
-continua recebendo `PIZZARIA`, e as observações identificam o turno e a forma de pagamento.
-O vínculo da coluna **Identificador** exibida na pesquisa do SysLoja ainda precisa ser
-confirmado; o resultado do envio informa essa pendência.
+Na pesquisa de pré-vendas do SysLoja, a coluna **Identificação** corresponde ao campo
+`orcament.NomeCliente`. O nome SQL não coincide com o rótulo da tela: essa coluna já
+exibia `PIZZARIA XEREM`, texto gravado nesse campo pela integração anterior.
+O PDV passa a gravar `PIZZARIA` em `NomeCliente` para preencher **Identificação**.
+`NomUsu` também recebe `PIZZARIA` e aparece na coluna **Usuário**.
 
-Se existir um campo textual próprio `Identificador` ou `Identificacao`, ele recebe
-`PIZZARIA` na criação e no próximo acúmulo de vendas conferidas. O programa não altera
-a estrutura do banco do SysLoja nem usa **Nome do Cliente** ou **Origem** como marcador.
-Nomes de clientes existentes são preservados.
+O vínculo do cliente (`CodCli`) e `Origem` não são alterados. Pré-vendas abertas desta
+integração com identificação vazia ou `PIZZARIA XEREM` passam para `PIZZARIA` ao receber
+um novo envio, após a conferência de turno, produtos e recebimentos. Identificações
+personalizadas são preservadas e impedem acúmulos automáticos até conferência.
+O programa utiliza a estrutura existente, sem exigir ou criar uma coluna `Identificador`.
 
 No envio ao SysLoja, o PDV utiliza `01 DINHEIRO`, `02 CARTOES`, `03 GETNET` e `04 PIX`,
 com os nomes e a situação ativa consultados em `cdfrecto`. Os meios `05 VENDA A PRAZO`
