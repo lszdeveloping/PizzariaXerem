@@ -30,13 +30,15 @@
 <div class="painel-envio">
     <h2>Enviado ao SysLoja ✓</h2>
     <table class="tabela">
-        <thead><tr><th>Pré-venda</th><th>Forma</th><th class="num">Vendas</th><th class="num">Itens</th><th class="num">Total</th></tr></thead>
+        <thead><tr><th>Pré-venda</th><th>Recebimentos deste envio</th><th class="num">Vendas</th><th class="num">Itens</th><th class="num">Total</th></tr></thead>
         <tbody>
         {% for e in enviados %}
             <tr>
                 <td><strong>#{{ e.nro_orc }}</strong>
                     {% if e.mesclada %}<span class="badge-enviada">somada à pré-venda do turno</span>{% endif %}</td>
-                <td>{% if e.codigo %}{{ e.codigo }} - {% endif %}{{ e.forma }}</td>
+                <td>{% for r in e.recebimentos %}
+                    {{ r.codigo }} - {{ r.forma }}: R$ {{ '%.2f'|format(r.valor)|replace('.', ',') }}{% if not loop.last %}<br>{% endif %}
+                {% endfor %}</td>
                 <td class="num">{{ e.vendas }}{% if e.mesclada %} <small>(pré-venda: {{ e.vendas_prevenda }})</small>{% endif %}</td>
                 <td class="num">{{ e.itens }}</td>
                 <td class="num">R$ {{ '%.2f'|format(e.total)|replace('.', ',') }}</td>
@@ -58,7 +60,7 @@
         <tbody>
         {% for p in pendentes %}
             <tr>
-                <td>{{ p.codigo }} - {{ p.forma }}</td>
+                <td>{{ p.codigo if p.codigo is not none else '?' }} - {{ p.forma }}</td>
                 <td class="num">{{ p.qtd }}</td>
                 <td class="num">R$ {{ '%.2f'|format(p.total)|replace('.', ',') }}</td>
             </tr>

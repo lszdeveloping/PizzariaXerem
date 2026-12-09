@@ -4,7 +4,7 @@ from decimal import Decimal
 import mysql.connector
 
 from config import DB_CONFIG, DB_SYSLOJA, DB_PIZZARIA
-from recebimentos import dinheiro, preco_produto, preparar_itens
+from recebimentos import codigo_forma_legada, dinheiro, preco_produto, preparar_itens
 
 # Grupos do sysloja (produtos.CodGru) que viram seções do cardápio
 GRUPOS_SECAO = {19: 'Pizzas', 20: 'Esfihas', 21: 'Beirutes', 10: 'Bebidas'}
@@ -27,6 +27,7 @@ COMBOS = {
     910: (('Esfihas', 3), ('Bebidas', 1)),  # ESFIHA PROMOCAO 3 MAIS COCA
 }
 USUARIO_PREVENDA = 'PIZZARIA'  # NomUsu gravado nas pré-vendas enviadas
+IDENTIFICADOR_PREVENDA = 'PIZZARIA'  # Identificação visível na pesquisa do SysLoja.
 FORMA_DIVIDIDA = 0  # Marcador interno; nunca é enviado como FormaRec ao sysloja.
 
 
@@ -114,15 +115,6 @@ def criar_banco_vendas():
             cur.execute(ddl)
     # Nomes de seção podem passar de 20 caracteres
     cur.execute("ALTER TABLE venda_itens MODIFY categoria VARCHAR(50) NOT NULL")
-    # Vendas antigas (nomes livres) recebem o código equivalente do sysloja
-    cur.execute("""
-        UPDATE vendas SET forma_codigo = CASE
-            WHEN forma_pagamento LIKE 'Dinheiro%' THEN 1
-            WHEN forma_pagamento LIKE 'Cart%' THEN 2
-            WHEN forma_pagamento LIKE 'Pix%' THEN 4
-            ELSE 1 END
-        WHERE forma_codigo IS NULL
-    """)
     _criar_recebimentos(cur)
     cn.commit()
     cur.close()
@@ -146,13 +138,18 @@ def _criar_recebimentos(cur):
                 REFERENCES vendas(id) ON DELETE CASCADE
         ) ENGINE=InnoDB
     """)
-    cur.execute("""
+    cur.execute("SELECT id, forma_pagamento FROM vendas WHERE forma_codigo IS NULL")
+    legadas = [(codigo_forma_legada(nome), vid) for vid, nome in cur.fetchall()]
+    cur.executemany("UPDATE vendas SET forma_codigo = %s WHERE id = %s AND forma_codigo IS NULL",
+                    [(codigo, vid) for codigo, vid in legadas if codigo is not None])
+    placeholders = ','.join(['%s'] * len(FORMAS_SYSLOJA))
+    cur.execute(f"""
         INSERT INTO venda_recebimentos (venda_id, forma_codigo, forma_pagamento, valor)
         SELECT v.id, v.forma_codigo, v.forma_pagamento, v.total
         FROM vendas v
-        WHERE v.forma_codigo <> 0
+        WHERE v.forma_codigo IN ({placeholders})
           AND NOT EXISTS (SELECT 1 FROM venda_recebimentos r WHERE r.venda_id = v.id)
-    """)
+    """, FORMAS_SYSLOJA)
 
 
 def _seed_secoes():
@@ -821,11 +818,14 @@ def pendentes_envio(turno_id):
     cn = conectar(DB_PIZZARIA)
     cur = cn.cursor()
     cur.execute("""
-        SELECT r.forma_codigo, r.forma_pagamento, COUNT(DISTINCT v.id), SUM(r.valor)
-        FROM venda_recebimentos r JOIN vendas v ON v.id = r.venda_id
+        SELECT COALESCE(r.forma_codigo, v.forma_codigo),
+               COALESCE(r.forma_pagamento, v.forma_pagamento), COUNT(DISTINCT v.id),
+               SUM(CASE WHEN r.id IS NULL THEN v.total ELSE r.valor END)
+        FROM vendas v LEFT JOIN venda_recebimentos r ON v.id = r.venda_id
         WHERE v.turno_id = %s AND v.sysloja_orc IS NULL
-        GROUP BY r.forma_codigo, r.forma_pagamento
-        ORDER BY r.forma_codigo
+        GROUP BY COALESCE(r.forma_codigo, v.forma_codigo),
+                 COALESCE(r.forma_pagamento, v.forma_pagamento)
+        ORDER BY 1
     """, (turno_id,))
     resumo = [
         {'codigo': c, 'forma': f, 'qtd': q, 'total': float(t)}
@@ -836,7 +836,113 @@ def pendentes_envio(turno_id):
     return resumo
 
 
-def _prevenda_do_turno(cur, turno_id, codigo):
+def _validar_vendas_envio(cur, vendas):
+    """Confere cada venda antes do agrupamento, inclusive nomes legados mal migrados."""
+    ids = [vid for vid, *_ in vendas]
+    placeholders = ','.join(['%s'] * len(ids))
+    cur.execute(f"SELECT Forma, DescForma FROM {DB_SYSLOJA}.cdfrecto WHERE COALESCE(Inativo, 0) = 0")
+    nomes = {codigo: nome for codigo, nome in cur.fetchall() if codigo in FORMAS_SYSLOJA}
+    ativas = set(nomes)
+    cur.execute(f"""
+        SELECT venda_id, forma_codigo, forma_pagamento, valor FROM venda_recebimentos
+        WHERE venda_id IN ({placeholders})
+    """, ids)
+    por_venda = {}
+    for vid, codigo, nome, valor in cur.fetchall():
+        legado = codigo_forma_legada(nome)
+        if codigo not in ativas or (legado is not None and legado != codigo):
+            raise ValueError(f'Venda #{vid}: código {codigo} incompatível com a forma "{nome}" ou forma inativa.')
+        valor = dinheiro(valor)
+        if valor <= 0:
+            raise ValueError(f'Venda #{vid}: recebimento com valor inválido.')
+        por_venda.setdefault(vid, []).append((codigo, valor))
+    cur.execute(f"SELECT venda_id, subtotal FROM venda_itens WHERE venda_id IN ({placeholders})", ids)
+    totais_itens = {}
+    for vid, subtotal in cur.fetchall():
+        totais_itens[vid] = totais_itens.get(vid, Decimal('0')) + dinheiro(subtotal)
+    for vid, codigo, nome, total in vendas:
+        recebimentos = por_venda.get(vid, [])
+        legado = codigo_forma_legada(nome)
+        if (codigo != FORMA_DIVIDIDA and codigo not in ativas) or (
+                codigo != FORMA_DIVIDIDA and legado is not None and legado != codigo):
+            raise ValueError(f'Venda #{vid}: confira o código da forma "{nome}" antes de enviar.')
+        if (not recebimentos or sum(v for _, v in recebimentos) != dinheiro(total)
+                or totais_itens.get(vid) != dinheiro(total)
+                or (codigo == FORMA_DIVIDIDA and len(recebimentos) < 2)
+                or (codigo != FORMA_DIVIDIDA and recebimentos != [(codigo, dinheiro(total))])):
+            raise ValueError(f'Venda #{vid}: os recebimentos não conferem com a forma e o total dos itens.')
+    return nomes
+
+
+def _coluna_identificacao_prevenda(cur):
+    """Exige o campo próprio de identificação; o nome do cliente não é usado como marcador."""
+    cur.execute("""
+        SELECT COLUMN_NAME, DATA_TYPE FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s
+    """, (DB_SYSLOJA, 'orcament'))
+    colunas = {
+        nome.casefold().replace('_', ''): nome for nome, tipo in cur.fetchall()
+        if tipo.casefold().split('(')[0] in ('char', 'varchar', 'tinytext', 'text', 'mediumtext', 'longtext')
+    }
+    for candidato in ('identificador', 'identificacao', 'identificação'):
+        if candidato in colunas:
+            return colunas[candidato]
+    raise ValueError('Campo textual de identificador não localizado em sysloja.orcament. '
+                     'Confira o nome da coluna de identificador no banco do SysLoja antes de enviar.')
+
+
+def _identificar_prevenda(cur, nro_orc, coluna_identificacao):
+    """Marca somente a pré-venda criada ou conferida neste envio."""
+    coluna = coluna_identificacao.replace('`', '``')
+    cur.execute(f"UPDATE {DB_SYSLOJA}.orcament SET `{coluna}` = %s WHERE NroOrc = %s",
+                (IDENTIFICADOR_PREVENDA, nro_orc))
+
+
+def _conferir_prevenda(cur, nro_orc, turno_id, coluna_identificacao, permitir_sem_identificador=False):
+    """Confere o destino por forma e valor; o total geral sozinho não detecta trocas."""
+    coluna = coluna_identificacao.replace('`', '``')
+    cur.execute(f"""
+        SELECT TotOrc, NomUsu, `{coluna}` FROM {DB_SYSLOJA}.orcament
+        WHERE NroOrc = %s FOR UPDATE
+    """, (nro_orc,))
+    cabecalho = cur.fetchone()
+    identificador = (cabecalho[2] or '').strip().upper() if cabecalho else ''
+    if (not cabecalho or (cabecalho[1] or '').strip().upper() != USUARIO_PREVENDA
+            or (identificador != IDENTIFICADOR_PREVENDA
+                and not (permitir_sem_identificador and not identificador))):
+        raise ValueError(f'Pré-venda SysLoja #{nro_orc}: identificação alterada; confira antes de enviar.')
+    cur.execute("""
+        SELECT id, forma_codigo, forma_pagamento, total, turno_id
+        FROM vendas WHERE sysloja_orc = %s
+    """, (nro_orc,))
+    origens = cur.fetchall()
+    total = sum((dinheiro(v) for _, _, _, v, _ in origens), Decimal('0'))
+    if (not origens or any(t != turno_id for *_, t in origens)
+            or preco_produto(cabecalho[0]) != total):
+        raise ValueError(f'Pré-venda SysLoja #{nro_orc}: total ou turno divergente; confira antes de enviar.')
+    _validar_vendas_envio(cur, [origem[:4] for origem in origens])
+    cur.execute("""
+        SELECT r.forma_codigo, r.valor FROM venda_recebimentos r
+        JOIN vendas v ON v.id = r.venda_id WHERE v.sysloja_orc = %s
+    """, (nro_orc,))
+    esperado = {}
+    for codigo, valor in cur.fetchall():
+        esperado[codigo] = esperado.get(codigo, Decimal('0')) + dinheiro(valor)
+    cur.execute(f"SELECT FormaRec, ValRec FROM {DB_SYSLOJA}.orca_fpg WHERE NroOrc = %s FOR UPDATE",
+                (nro_orc,))
+    atual = sorted((codigo, preco_produto(valor)) for codigo, valor in cur.fetchall())
+    if sum(esperado.values()) != total or atual != sorted(esperado.items()):
+        def detalhar(valores):
+            return ', '.join(f'{c}: R$ {v:.2f}'.replace('.', ',') for c, v in valores) or 'nenhum'
+        raise ValueError(f'Pré-venda SysLoja #{nro_orc}: recebimentos divergentes '
+                         f'(esperado {detalhar(sorted(esperado.items()))}; encontrado {detalhar(atual)}). '
+                         'Confira no SysLoja antes de enviar.')
+    cur.execute(f"SELECT TotVen FROM {DB_SYSLOJA}.orca_ite WHERE NroOrc = %s FOR UPDATE", (nro_orc,))
+    if sum((preco_produto(v) for v, in cur.fetchall()), Decimal('0')) != total:
+        raise ValueError(f'Pré-venda SysLoja #{nro_orc}: total dos produtos divergente; confira antes de enviar.')
+
+
+def _prevenda_do_turno(cur, turno_id, codigo, coluna_identificacao):
     """Pré-venda deste turno+forma que ainda está aberta no sysloja (TotOrc > 0), ou None.
     Pré-venda já processada pelo PDV é zerada e não pode mais receber itens."""
     cur.execute("""
@@ -852,7 +958,10 @@ def _prevenda_do_turno(cur, turno_id, codigo):
         WHERE NroOrc = %s AND COALESCE(TotOrc, 0) > 0
         FOR UPDATE
     """, (nro_orc,))
-    return int(nro_orc) if cur.fetchone() else None
+    if not cur.fetchone():
+        return None
+    _conferir_prevenda(cur, nro_orc, turno_id, coluna_identificacao, permitir_sem_identificador=True)
+    return int(nro_orc)
 
 
 def _mesclar_prevenda(cur, nro_orc, codigo, itens, total, turno_id, forma, ids_novos):
@@ -900,10 +1009,8 @@ def _mesclar_prevenda(cur, nro_orc, codigo, itens, total, turno_id, forma, ids_n
             UPDATE {DB_SYSLOJA}.orca_fpg SET ValRec = ValRec + CAST(%s AS DECIMAL(14,2))
             WHERE NroOrc = %s AND FormaRec = %s
         """, (total, nro_orc, codigo))
-    else:  # pré-venda sem forma de recebimento (não deveria acontecer)
-        cur.execute(f"""
-            INSERT INTO {DB_SYSLOJA}.orca_fpg (NroOrc, FormaRec, ValRec) VALUES (%s, %s, %s)
-        """, (nro_orc, codigo, total))
+    else:
+        raise ValueError(f'Pré-venda SysLoja #{nro_orc}: recebimentos ausentes; confira antes de enviar.')
 
     # Observação passa a refletir o total de vendas acumuladas na pré-venda
     cur.execute("SELECT COUNT(*) FROM vendas WHERE turno_id = %s AND sysloja_orc = %s",
@@ -942,7 +1049,7 @@ def enviar_prevendas(turno_id, _tentativa=1):
         cur.execute("START TRANSACTION")
         # Vendas pendentes do turno, travadas contra envio concorrente
         cur.execute("""
-            SELECT id, forma_codigo, forma_pagamento
+            SELECT id, forma_codigo, forma_pagamento, total
             FROM vendas
             WHERE turno_id = %s AND sysloja_orc IS NULL
             FOR UPDATE
@@ -952,9 +1059,11 @@ def enviar_prevendas(turno_id, _tentativa=1):
             cn.rollback()
             return []
 
+        nomes_formas = _validar_vendas_envio(cur, vendas)
+        coluna_identificacao = _coluna_identificacao_prevenda(cur)
         grupos = {}  # forma_codigo -> {'codigo': código, 'forma': nome, 'ids': [...]}
         divididas = []
-        for vid, codigo, nome in vendas:
+        for vid, codigo, nome, _total in vendas:
             if codigo == FORMA_DIVIDIDA:
                 divididas.append({'codigo': codigo, 'forma': nome, 'ids': [vid]})
                 continue
@@ -994,24 +1103,26 @@ def enviar_prevendas(turno_id, _tentativa=1):
                 raise ValueError('Os pagamentos da venda não conferem com o total dos itens.')
 
             # Turno já tem pré-venda aberta nessa forma? Então soma nela em vez de criar outra
-            nro_orc = None if dividido else _prevenda_do_turno(cur, turno_id, codigo)
+            nro_orc = None if dividido else _prevenda_do_turno(cur, turno_id, codigo, coluna_identificacao)
             mesclada = nro_orc is not None
             if mesclada:
                 vendas_na_prevenda = _mesclar_prevenda(
                     cur, nro_orc, codigo, itens, total, turno_id, g['forma'], g['ids'])
+                _identificar_prevenda(cur, nro_orc, coluna_identificacao)
             else:
                 # Próximo número de pré-venda (trava a linha de maior NroOrc)
                 cur.execute(f"SELECT COALESCE(MAX(NroOrc), 0) + 1 FROM {DB_SYSLOJA}.orcament FOR UPDATE")
                 nro_orc = int(cur.fetchone()[0])
                 vendas_na_prevenda = len(g['ids'])
 
+                coluna = coluna_identificacao.replace('`', '``')
                 cur.execute(f"""
                     INSERT INTO {DB_SYSLOJA}.orcament
                         (NroOrc, DatOrc, HorOrc, TotOrc, ValDes, PerDes, ValDesAuto,
-                         ValDesDig, NomUsu, TipoPreco, Obs, NomeCliente)
+                         ValDesDig, NomUsu, TipoPreco, Obs, `{coluna}`)
                     VALUES (%s, CURDATE(), CURTIME(), %s, 0, 0, 0, 0, %s, 0, %s, %s)
                 """, (nro_orc, total, USUARIO_PREVENDA,
-                      _obs_prevenda(turno_id, g['forma'], len(g['ids'])), 'PIZZARIA XEREM'))
+                      _obs_prevenda(turno_id, g['forma'], len(g['ids'])), IDENTIFICADOR_PREVENDA))
 
                 cur.executemany(f"""
                     INSERT INTO {DB_SYSLOJA}.orca_ite
@@ -1030,6 +1141,7 @@ def enviar_prevendas(turno_id, _tentativa=1):
 
             cur.execute(f"UPDATE vendas SET sysloja_orc = %s WHERE id IN ({placeholders})",
                         [nro_orc] + g['ids'])
+            _conferir_prevenda(cur, nro_orc, turno_id, coluna_identificacao)
 
             enviados.append({
                 'nro_orc': nro_orc,
@@ -1040,6 +1152,10 @@ def enviar_prevendas(turno_id, _tentativa=1):
                 'itens': len(itens),
                 'total': float(total),
                 'mesclada': mesclada,
+                'recebimentos': [
+                    {'codigo': c, 'forma': nomes_formas[c], 'valor': float(v)}
+                    for c, v in recebimentos
+                ],
             })
         cn.commit()
         return enviados

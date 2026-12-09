@@ -1,9 +1,19 @@
 """Validação de valores e das formas usadas para receber uma venda."""
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+import unicodedata
 
 
 CENTAVO = Decimal('0.01')
 LIMITE_VALOR = Decimal('99999999.99')
+
+
+def codigo_forma_legada(nome):
+    """Reconhece nomes antigos; uma forma desconhecida nunca vira dinheiro."""
+    nome = unicodedata.normalize('NFKD', nome or '').encode('ascii', 'ignore').decode().strip().upper()
+    for prefixo, codigo in (('DINHEIRO', 1), ('CART', 2), ('GETNET', 3), ('PIX', 4)):
+        if nome.startswith(prefixo):
+            return codigo
+    return None
 
 
 def dinheiro(valor):

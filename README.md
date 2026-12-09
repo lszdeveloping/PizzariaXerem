@@ -54,6 +54,31 @@ Os logs do servidor ficam em `.runtime/servidor.log`. Para desativar a atualiza�
 
 O download usa a [API oficial de arquivos do GitHub](https://docs.github.com/en/rest/repos/contents#download-a-repository-archive-zip), sempre fixando o commit consultado. As permissões de leitura são descritas na mesma documentação.
 
+## Recebimentos no SysLoja
+
+As pré-vendas enviadas pelo PDV levam `PIZZARIA` no campo próprio de **Identificador**
+da tabela `orcament`, já na criação. O campo **Nome do Cliente** não é usado como marcador
+e nomes existentes são preservados. O programa consulta as colunas existentes
+(`Identificador` ou `Identificacao`) sem alterar a estrutura do banco do SysLoja.
+Se não localizar um campo textual de identificador, interrompe o envio e informa o motivo.
+Pré-vendas antigas desta integração sem identificador recebem a marca no próximo
+acúmulo de vendas, após a conferência dos dados; outras pré-vendas não são renomeadas em lote.
+
+No envio ao SysLoja, o PDV utiliza `01 DINHEIRO`, `02 CARTOES`, `03 GETNET` e `04 PIX`,
+com os nomes e a situação ativa consultados em `cdfrecto`. Os meios `05 VENDA A PRAZO`
+e `06 FUNCIONARIOS` não são oferecidos pelo PDV.
+
+Cada venda tem seus valores conferidos antes do agrupamento. Ao acumular um novo envio,
+a pré-venda aberta precisa manter o turno, a identificação, os totais dos produtos e os recebimentos
+compatíveis com os registros locais. Os valores por forma são conferidos novamente antes
+da confirmação e aparecem discriminados no resultado do envio no Admin.
+
+Se uma pré-venda foi alterada no SysLoja, o envio é interrompido com seu número e a divergência.
+Corrija os registros após conferir a operação; o sistema não redistribui automaticamente
+valores já enviados. Vendas antigas sem código reconhecido também exigem conferência,
+em vez de serem classificadas como dinheiro. A migração reconhece GETNET como código 3;
+registros que já receberam um código errado são bloqueados no envio quando o nome identifica outra forma.
+
 ## Testes
 
 ```powershell
