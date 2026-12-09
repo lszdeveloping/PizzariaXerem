@@ -199,6 +199,13 @@ class FluxoRecebimentosTest(unittest.TestCase):
     def consultar(self, sql, params=()):
         return self.banco.raw.execute(sql, params).fetchall()
 
+    def simular_envio_persistido_sem_vinculo(self, recebimentos=None, valor=130):
+        venda_id = self.criar_venda(recebimentos, valor=valor)
+        numero = db.enviar_prevendas(1)[0]['nro_orc']
+        self.banco.raw.execute('UPDATE vendas SET sysloja_orc = NULL WHERE id = ?', (venda_id,))
+        self.banco.commit()
+        return venda_id, numero
+
     def test_api_grava_uma_venda_com_tres_recebimentos(self):
         resposta = self.client.post('/api/vendas', json={'itens': ITENS, 'recebimentos': DIVIDIDO})
         self.assertEqual(resposta.status_code, 200)
@@ -570,7 +577,7 @@ class FluxoRecebimentosTest(unittest.TestCase):
         self.assertEqual(self.consultar('SELECT sysloja_orc FROM vendas WHERE id = ?', (nova,)), [(None,)])
         self.assertEqual(self.consultar('SELECT TotOrc FROM sysloja.orcament'), [(39.99,)])
 
-    def test_divergencia_de_turnos_informa_os_vinculos_encontrados(self):
+    def test_historico_de_outro_turno_nao_entra_no_total_da_prevenda_atual(self):
         self.criar_venda([{'forma_codigo': 1, 'valor': 40}], valor=40)
         numero = db.enviar_prevendas(1)[0]['nro_orc']
         self.banco.raw.execute('''INSERT INTO vendas
@@ -578,9 +585,130 @@ class FluxoRecebimentosTest(unittest.TestCase):
             VALUES (10, 1, 'DINHEIRO', 2, ?)''', (numero,))
         self.banco.commit()
         self.criar_venda([{'forma_codigo': 1, 'valor': 30}], valor=30)
-        with self.assertRaisesRegex(ValueError, f'#{numero}.*turnos 1, 2.*turno 1'):
+        enviado = db.enviar_prevendas(1)[0]
+        self.assertEqual(enviado['nro_orc'], numero)
+        self.assertTrue(enviado['mesclada'])
+        self.assertEqual(self.consultar('SELECT TotOrc FROM sysloja.orcament'), [(70,)])
+        self.assertEqual(self.consultar('SELECT total, sysloja_orc FROM vendas WHERE turno_id = 2'), [(10, numero)])
+
+    def test_recupera_5271_do_turno_atual_preservando_historico_de_quatro_turnos(self):
+        self.banco.raw.execute('INSERT INTO sysloja.orcament (NroOrc, TotOrc) VALUES (5270, 0)')
+        self.banco.raw.execute('DELETE FROM sysloja.orcament WHERE NroOrc = 5270')
+        self.banco.raw.execute("UPDATE turnos SET fechado_em = '2026-12-07 23:00:00'")
+        self.banco.raw.execute("INSERT INTO turnos VALUES (125, 'Caixa atual', '2026-12-08 18:00:00', NULL)")
+        self.banco.commit()
+        atual = self.criar_venda([{'forma_codigo': 1, 'valor': 30}], valor=30)
+        numero = db.enviar_prevendas(125)[0]['nro_orc']
+        self.assertEqual(numero, 5271)
+        self.banco.raw.execute('UPDATE vendas SET sysloja_orc = NULL WHERE id = ?', (atual,))
+        for turno, codigo, nome, valor in ((12, 1, 'DINHEIRO', 20), (14, 4, 'PIX', 30),
+                                           (15, 4, 'PIX', 40), (16, 4, 'PIX', 50)):
+            cur = self.banco.raw.execute('''INSERT INTO vendas
+                (turno_id, total, forma_codigo, forma_pagamento, sysloja_orc) VALUES (?, ?, ?, ?, ?)''',
+                (turno, valor, codigo, nome, numero))
+            self.banco.raw.execute('''INSERT INTO venda_recebimentos
+                (venda_id, forma_codigo, forma_pagamento, valor) VALUES (?, ?, ?, ?)''',
+                (cur.lastrowid, codigo, nome, valor))
+        self.banco.commit()
+        historico = self.consultar('SELECT id, turno_id, total, sysloja_orc FROM vendas WHERE turno_id <> 125')
+        enviado = db.enviar_prevendas(125)[0]
+        self.assertTrue(enviado['recuperada'])
+        self.assertEqual(enviado['nro_orc'], numero)
+        self.assertEqual(self.consultar('SELECT COUNT(*), SUM(TotOrc) FROM sysloja.orcament'), [(1, 30)])
+        self.assertEqual(self.consultar('SELECT FormaRec, ValRec FROM sysloja.orca_fpg'), [(1, 30)])
+        self.assertEqual(self.consultar('SELECT QntVen, TotVen FROM sysloja.orca_ite'), [(1, 30)])
+        self.assertEqual(self.consultar('SELECT sysloja_orc FROM vendas WHERE id = ?', (atual,)), [(numero,)])
+        self.assertEqual(self.consultar('SELECT id, turno_id, total, sysloja_orc FROM vendas WHERE turno_id <> 125'), historico)
+        self.assertEqual(db.enviar_prevendas(125), [])
+
+    def test_recuperacao_de_pagamento_dividido_nao_repete_produtos_ou_valores(self):
+        venda_id, numero = self.simular_envio_persistido_sem_vinculo()
+        enviado = db.enviar_prevendas(1)[0]
+        self.assertTrue(enviado['recuperada'])
+        self.assertEqual(enviado['nro_orc'], numero)
+        self.assertEqual(self.consultar('SELECT COUNT(*) FROM sysloja.orcament'), [(1,)])
+        self.assertEqual(self.consultar('SELECT QntVen, TotVen FROM sysloja.orca_ite'), [(1, 130)])
+        self.assertEqual(self.consultar('SELECT FormaRec, ValRec FROM sysloja.orca_fpg ORDER BY FormaRec'),
+                         [(1, 50), (2, 50), (4, 30)])
+        self.assertEqual(self.consultar('SELECT sysloja_orc FROM vendas WHERE id = ?', (venda_id,)), [(numero,)])
+
+    def test_recuperacao_nao_vincula_produto_diferente_com_mesmo_total(self):
+        venda_id, _ = self.simular_envio_persistido_sem_vinculo([{'forma_codigo': 1, 'valor': 30}], valor=30)
+        self.banco.raw.execute('UPDATE sysloja.orca_ite SET CodPro = 999')
+        self.banco.commit()
+        with self.assertRaisesRegex(ValueError, 'sem vínculo local'):
             db.enviar_prevendas(1)
-        self.assertEqual(self.consultar('SELECT TotOrc FROM sysloja.orcament'), [(40,)])
+        self.assertEqual(self.consultar('SELECT sysloja_orc FROM vendas WHERE id = ?', (venda_id,)), [(None,)])
+        self.assertEqual(self.consultar('SELECT COUNT(*) FROM sysloja.orcament'), [(1,)])
+        self.assertEqual(self.consultar('SELECT CodPro FROM sysloja.orca_ite'), [(999,)])
+
+    def test_recuperacao_nao_troca_forma_com_mesmo_total(self):
+        venda_id, _ = self.simular_envio_persistido_sem_vinculo([{'forma_codigo': 1, 'valor': 30}], valor=30)
+        self.banco.raw.execute('UPDATE sysloja.orca_fpg SET FormaRec = 4')
+        self.banco.commit()
+        with self.assertRaisesRegex(ValueError, 'sem vínculo local'):
+            db.enviar_prevendas(1)
+        self.assertEqual(self.consultar('SELECT COUNT(*) FROM sysloja.orcament'), [(1,)])
+        self.assertEqual(self.consultar('SELECT sysloja_orc FROM vendas WHERE id = ?', (venda_id,)), [(None,)])
+        self.assertEqual(self.consultar('SELECT FormaRec, ValRec FROM sysloja.orca_fpg'), [(4, 30)])
+
+    def test_recuperacao_incompleta_bloqueia_antes_de_gravar_outros_lotes(self):
+        primeira, _ = self.simular_envio_persistido_sem_vinculo([{'forma_codigo': 4, 'valor': 30}], valor=30)
+        segunda = self.criar_venda([{'forma_codigo': 1, 'valor': 20}], valor=20)
+        self.banco.raw.execute('DELETE FROM sysloja.orca_fpg')
+        self.banco.commit()
+        with self.assertRaisesRegex(ValueError, 'sem vínculo local'):
+            db.enviar_prevendas(1)
+        self.assertEqual(self.consultar('SELECT id, sysloja_orc FROM vendas ORDER BY id'),
+                         [(primeira, None), (segunda, None)])
+        self.assertEqual(self.consultar('SELECT COUNT(*), SUM(TotOrc) FROM sysloja.orcament'), [(1, 30)])
+
+    def test_recuperacao_nao_reenvia_pedido_que_virou_parte_de_lote_maior(self):
+        self.simular_envio_persistido_sem_vinculo([{'forma_codigo': 1, 'valor': 30}], valor=30)
+        self.criar_venda([{'forma_codigo': 1, 'valor': 20}], valor=20)
+        with self.assertRaisesRegex(ValueError, 'sem vínculo local'):
+            db.enviar_prevendas(1)
+        self.assertEqual(self.consultar('SELECT COUNT(*) FROM sysloja.orcament'), [(1,)])
+        self.assertEqual(self.consultar('SELECT COUNT(*) FROM vendas WHERE sysloja_orc IS NULL'), [(2,)])
+
+    def test_recuperacao_nao_escolhe_entre_duas_prevendas_iguais(self):
+        venda_id, numero = self.simular_envio_persistido_sem_vinculo([{'forma_codigo': 1, 'valor': 30}], valor=30)
+        outra = self.banco.raw.execute('''INSERT INTO sysloja.orcament (TotOrc, NomUsu, NomeCliente, Obs)
+            SELECT TotOrc, NomUsu, NomeCliente, Obs FROM sysloja.orcament WHERE NroOrc = ?''', (numero,)).lastrowid
+        self.banco.raw.execute('''INSERT INTO sysloja.orca_ite (NroOrc, Item, CodPro, QntVen, PcoUnt, TotVen)
+            SELECT ?, Item, CodPro, QntVen, PcoUnt, TotVen FROM sysloja.orca_ite WHERE NroOrc = ?''', (outra, numero))
+        self.banco.raw.execute('''INSERT INTO sysloja.orca_fpg (NroOrc, FormaRec, ValRec)
+            SELECT ?, FormaRec, ValRec FROM sysloja.orca_fpg WHERE NroOrc = ?''', (outra, numero))
+        self.banco.commit()
+        with self.assertRaisesRegex(ValueError, 'mesmas vendas pendentes'):
+            db.enviar_prevendas(1)
+        self.assertEqual(self.consultar('SELECT COUNT(*) FROM sysloja.orcament'), [(2,)])
+        self.assertEqual(self.consultar('SELECT sysloja_orc FROM vendas WHERE id = ?', (venda_id,)), [(None,)])
+
+    def test_numero_reutilizado_por_outro_turno_nao_recebe_acumulo(self):
+        antiga = self.criar_venda([{'forma_codigo': 1, 'valor': 40}], valor=40)
+        numero = db.enviar_prevendas(1)[0]['nro_orc']
+        self.banco.raw.execute('UPDATE sysloja.orcament SET Obs = ?', (db._obs_prevenda(2, 'DINHEIRO', 1),))
+        self.banco.commit()
+        nova = self.criar_venda([{'forma_codigo': 1, 'valor': 30}], valor=30)
+        enviado = db.enviar_prevendas(1)[0]
+        self.assertNotEqual(enviado['nro_orc'], numero)
+        self.assertFalse(enviado['mesclada'])
+        self.assertEqual(self.consultar('SELECT TotOrc FROM sysloja.orcament ORDER BY NroOrc'), [(40,), (30,)])
+        status = {v['id']: v['sysloja_status'] for v in db.relatorio_vendas(1)['vendas']}
+        self.assertEqual(status, {antiga: 'processada', nova: 'enviada'})
+
+    def test_turno_da_observacao_e_conferido_antes_de_confirmar(self):
+        self.criar_venda()
+        self.banco.raw.executescript('''CREATE TRIGGER sysloja.alterar_turno
+            AFTER INSERT ON orcament BEGIN
+                UPDATE orcament SET Obs = 'PIZZARIA TURNO #00002 - DINHEIRO (1 venda(s))'
+                WHERE NroOrc = NEW.NroOrc;
+            END;''')
+        with self.assertRaisesRegex(ValueError, 'não identifica o turno 1'):
+            db.enviar_prevendas(1)
+        self.assertEqual(self.consultar('SELECT COUNT(*) FROM sysloja.orcament'), [(0,)])
+        self.assertEqual(self.consultar('SELECT sysloja_orc FROM vendas'), [(None,)])
 
     def test_falha_nos_recebimentos_desfaz_venda_e_itens(self):
         self.banco.falhar_tabela = 'venda_recebimentos'

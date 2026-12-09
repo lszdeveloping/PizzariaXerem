@@ -71,7 +71,17 @@ O programa utiliza a estrutura existente, sem exigir ou criar uma coluna `Identi
 O número da pré-venda é gerado pelo `AUTO_INCREMENT` de `sysloja.orcament` e obtido
 pela mesma conexão que a criou. O PDV não calcula mais `MAX(NroOrc) + 1`, que podia
 reutilizar um número apagado no SysLoja e misturar seu histórico com vendas novas.
-As conferências de totais e turnos informam separadamente os valores e vínculos divergentes.
+Um mesmo número pode constar no histórico de vários turnos antigos. As conferências
+e o status no relatório consideram **número e turno**, confirmando o turno na observação
+do SysLoja. Os valores de outros turnos não entram no total da pré-venda atual.
+
+Antes de gravar, o PDV procura envios abertos do turno que já estejam no SysLoja,
+mas ainda não tenham vínculo com as vendas locais desse turno. Se houver uma única
+correspondência exata de identificação, observação, total, produtos, quantidades,
+preços e recebimentos, o sistema apenas recupera o vínculo. O Admin mostra
+**envio anterior conferido e vinculado**; produtos e pagamentos não são gravados novamente.
+Dados incompletos, divergentes ou duas pré-vendas para o mesmo lote bloqueiam o envio
+para conferência. Vendas antigas não são apagadas, desvinculadas nem reenviadas.
 
 No envio ao SysLoja, o PDV utiliza `01 DINHEIRO`, `02 CARTOES`, `03 GETNET` e `04 PIX`,
 com os nomes e a situação ativa consultados em `cdfrecto`. Os meios `05 VENDA A PRAZO`

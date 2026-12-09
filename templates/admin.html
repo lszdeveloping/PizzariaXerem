@@ -35,6 +35,7 @@
         {% for e in enviados %}
             <tr>
                 <td><strong>#{{ e.nro_orc }}</strong>
+                    {% if e.recuperada %}<span class="badge-enviada">envio anterior conferido e vinculado</span>{% endif %}
                     {% if e.mesclada %}<span class="badge-enviada">somada à pré-venda do turno</span>{% endif %}</td>
                 <td>{% for r in e.recebimentos %}
                     {{ r.codigo }} - {{ r.forma }}: R$ {{ '%.2f'|format(r.valor)|replace('.', ',') }}{% if not loop.last %}<br>{% endif %}
