@@ -10,6 +10,8 @@ from datetime import datetime
 from decimal import Decimal
 from unittest.mock import patch
 
+import mysql.connector
+
 import app as application
 import db
 from recebimentos import dinheiro, preparar_itens, preparar_recebimentos
@@ -33,6 +35,12 @@ class CursorMemoria:
         self.dictionary = dictionary
 
     def execute(self, sql, params=()):
+        if sql.startswith(('LOCK TABLES ', 'UNLOCK TABLES')):
+            sql, params = 'SELECT 1', ()
+        sql = sql.replace(f'`{db.DB_PIZZARIA}`.', '')
+        if 'SELECT AUTO_INCREMENT FROM information_schema.TABLES' in sql:
+            sql = "SELECT COALESCE((SELECT seq + 1 FROM sysloja.sqlite_sequence WHERE name = 'orcament'), 1)"
+            params = ()
         sql = sql.replace('%s', '?').replace('FOR UPDATE', '')
         sql = sql.replace('START TRANSACTION', 'BEGIN')
         sql = sql.replace('INT AUTO_INCREMENT PRIMARY KEY', 'INTEGER PRIMARY KEY AUTOINCREMENT')
@@ -41,8 +49,13 @@ class CursorMemoria:
         sql = re.sub(r'CAST\((\?) AS DECIMAL\(\d+,\d+\)\)', r'CAST(\1 AS NUMERIC)', sql)
         if self.connection.falhar_tabela and f'INSERT INTO {self.connection.falhar_tabela}' in sql:
             raise RuntimeError('Falha de gravação simulada')
+        if self.connection.falhar_operacao and self.connection.falhar_operacao in sql:
+            self.connection.falhar_operacao = None
+            raise mysql.connector.IntegrityError('Falha de integridade simulada')
         params = [str(v) if isinstance(v, Decimal) else v for v in params]
         self.cursor.execute(sql, params)
+        if self.connection.myisam and re.match(r'(?:INSERT INTO|UPDATE|DELETE FROM)\s+`?sysloja`?\.', sql.lstrip()):
+            self.connection.raw.commit()
         return self
 
     def executemany(self, sql, rows):
@@ -82,6 +95,9 @@ class BancoMemoria:
         self.raw.create_function('CURDATE', 0, lambda: '2026-12-07')
         self.raw.create_function('CURTIME', 0, lambda: '18:00:00')
         self.falhar_tabela = None
+        self.falhar_operacao = None
+        self.myisam = False
+        self.autocommit = False
         self.raw.executescript('''
             CREATE TABLE turnos (id INTEGER PRIMARY KEY, operador TEXT,
                 aberto_em TIMESTAMP, fechado_em TIMESTAMP);
@@ -109,8 +125,8 @@ class BancoMemoria:
             CREATE TABLE sysloja.orca_ite (NroOrc INT, Item INT, CodPro INT, QntVen NUMERIC,
                 PcoUnt NUMERIC, TotVen NUMERIC, ValDesDig NUMERIC, PcoOri NUMERIC,
                 PRIMARY KEY (NroOrc, Item));
-            CREATE TABLE sysloja.orca_fpg (NroOrc INT, FormaRec INT, ValRec NUMERIC,
-                PRIMARY KEY (NroOrc, FormaRec));
+            CREATE TABLE sysloja.orca_fpg (Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                NroOrc NUMERIC, FormaRec INT, ValRec NUMERIC);
         ''')
         cur = self.cursor()
         db._criar_recebimentos(cur)
@@ -566,6 +582,38 @@ class FluxoRecebimentosTest(unittest.TestCase):
         self.criar_venda([{'forma_codigo': 1, 'valor': 30}], valor=30)
         self.assertGreater(db.enviar_prevendas(1)[0]['nro_orc'], 5271)
 
+    def test_contador_atrasado_nao_cria_cabecalho_com_recebimentos_antigos(self):
+        self.banco.raw.execute('INSERT INTO sysloja.orca_fpg (NroOrc, FormaRec, ValRec) VALUES (10, 4, 900)')
+        self.banco.commit()
+        self.criar_venda([{'forma_codigo': 1, 'valor': 30}], valor=30)
+        with self.assertRaisesRegex(ValueError, 'próximo número 1; mínimo seguro 11'):
+            db.enviar_prevendas(1)
+        self.assertEqual(self.consultar('SELECT COUNT(*) FROM sysloja.orcament'), [(0,)])
+        self.assertEqual(self.consultar('SELECT NroOrc, FormaRec, ValRec FROM sysloja.orca_fpg'), [(10, 4, 900)])
+        self.assertEqual(self.consultar('SELECT sysloja_orc FROM vendas'), [(None,)])
+
+    def test_numeracao_confere_tambem_historico_local_e_itens_antigos(self):
+        self.banco.raw.execute('''INSERT INTO vendas (total, forma_codigo, forma_pagamento, turno_id, sysloja_orc)
+            VALUES (20, 1, 'DINHEIRO', 12, 20)''')
+        self.banco.raw.execute('''INSERT INTO sysloja.orca_ite (NroOrc, Item, CodPro, QntVen, PcoUnt, TotVen)
+            VALUES (30, 1, 101, 1, 25, 25)''')
+        self.banco.commit()
+        self.criar_venda([{'forma_codigo': 1, 'valor': 30}], valor=30)
+        with self.assertRaisesRegex(ValueError, 'mínimo seguro 31'):
+            db.enviar_prevendas(1)
+        self.assertEqual(self.consultar('SELECT COUNT(*) FROM sysloja.orcament'), [(0,)])
+
+    def test_contador_adiantado_envia_sem_tocar_em_recebimentos_historicos(self):
+        self.banco.raw.execute('INSERT INTO sysloja.orca_fpg (NroOrc, FormaRec, ValRec) VALUES (10, 4, 900)')
+        self.banco.raw.execute('INSERT INTO sysloja.orcament (NroOrc, TotOrc) VALUES (20, 0)')
+        self.banco.raw.execute('DELETE FROM sysloja.orcament WHERE NroOrc = 20')
+        self.banco.commit()
+        self.criar_venda([{'forma_codigo': 1, 'valor': 30}], valor=30)
+        enviado = db.enviar_prevendas(1)[0]
+        self.assertEqual(enviado['nro_orc'], 21)
+        self.assertEqual(self.consultar('SELECT NroOrc, FormaRec, ValRec FROM sysloja.orca_fpg ORDER BY NroOrc'),
+                         [(10, 4, 900), (21, 1, 30)])
+
     def test_divergencia_de_total_informa_valores_de_cada_banco(self):
         self.criar_venda([{'forma_codigo': 1, 'valor': 40}], valor=40)
         numero = db.enviar_prevendas(1)[0]['nro_orc']
@@ -716,6 +764,17 @@ class FluxoRecebimentosTest(unittest.TestCase):
             self.criar_venda()
         self.assertEqual(self.consultar('SELECT COUNT(*) FROM vendas'), [(0,)])
         self.assertEqual(self.consultar('SELECT COUNT(*) FROM venda_itens'), [(0,)])
+
+    def test_falha_myisam_informa_numero_sem_repetir_o_envio(self):
+        self.criar_venda([{'forma_codigo': 1, 'valor': 30}], valor=30)
+        self.banco.myisam = True
+        self.banco.falhar_operacao = 'INSERT INTO sysloja.orca_fpg'
+        with self.assertRaisesRegex(ValueError, 'pré-vendas #1.*antes de repetir'):
+            db.enviar_prevendas(1)
+        self.assertEqual(self.consultar('SELECT COUNT(*) FROM sysloja.orcament'), [(1,)])
+        self.assertEqual(self.consultar('SELECT COUNT(*) FROM sysloja.orca_ite'), [(1,)])
+        self.assertEqual(self.consultar('SELECT COUNT(*) FROM sysloja.orca_fpg'), [(0,)])
+        self.assertEqual(self.consultar('SELECT sysloja_orc FROM vendas'), [(None,)])
 
     def test_divergencia_de_recebimentos_desfaz_todo_o_envio(self):
         dividida = self.criar_venda()

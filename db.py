@@ -1071,7 +1071,31 @@ def _obs_prevenda(turno_id, forma, qtd_vendas):
     return f"{_prefixo_obs_prevenda(turno_id)}{forma} ({qtd_vendas} venda(s))"
 
 
-def enviar_prevendas(turno_id, _tentativa=1):
+def _validar_numeracao_sysloja(cur):
+    """Impede que um cabeçalho novo herde itens ou recebimentos de números antigos."""
+    cur.execute("""
+        SELECT AUTO_INCREMENT FROM information_schema.TABLES
+        WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s
+    """, (DB_SYSLOJA, 'orcament'))
+    registro = cur.fetchone()
+    if not registro or not registro[0]:
+        raise ValueError('Não foi possível conferir a numeração automática das pré-vendas do SysLoja.')
+    proximo = int(registro[0])
+    cur.execute(f"""
+        SELECT MAX(numero) FROM (
+            SELECT COALESCE(MAX(sysloja_orc), 0) AS numero FROM vendas
+            UNION ALL SELECT COALESCE(MAX(NroOrc), 0) FROM {DB_SYSLOJA}.orcament
+            UNION ALL SELECT COALESCE(MAX(NroOrc), 0) FROM {DB_SYSLOJA}.orca_ite
+            UNION ALL SELECT COALESCE(MAX(NroOrc), 0) FROM {DB_SYSLOJA}.orca_fpg
+        ) historico
+    """)
+    minimo = int(cur.fetchone()[0]) + 1
+    if proximo < minimo:
+        raise ValueError(f'Numeração do SysLoja abaixo do histórico: próximo número {proximo}; '
+                         f'mínimo seguro {minimo}. Ajuste o AUTO_INCREMENT antes de criar novas pré-vendas.')
+
+
+def enviar_prevendas(turno_id):
     """Agrupa vendas não enviadas do turno por forma de pagamento e grava cada grupo
     como pré-venda no sysloja (orcament + orca_ite + orca_fpg). Retorna resumo do envio.
 
@@ -1088,14 +1112,15 @@ def enviar_prevendas(turno_id, _tentativa=1):
     - Grava as pré-vendas e marca as vendas na mesma conexão/transação. A reversão
       completa em caso de falha depende de todas as tabelas aceitarem transações.
     - NroOrc vem do AUTO_INCREMENT do SysLoja; números apagados não são calculados
-      novamente com MAX + 1. Uma colisão nos itens/recebimentos desfaz a transação
-      e permite repetir o envio com outro número (até 3 tentativas).
+      novamente com MAX + 1. Falhas de banco não provocam tentativas automáticas:
+      MyISAM pode manter gravações mesmo após o rollback da conexão.
     - Números antigos podem constar em outros turnos: a conferência usa número +
       turno e confirma o turno em Obs. Um envio persistido sem vínculo só é
       recuperado após comparar, de forma única, todos os itens e recebimentos.
     """
     cn = conectar(DB_PIZZARIA)
     cur = cn.cursor()
+    numeros_afetados = set()
     try:
         cur.execute("START TRANSACTION")
         # Vendas pendentes do turno, travadas contra envio concorrente
@@ -1158,6 +1183,14 @@ def enviar_prevendas(turno_id, _tentativa=1):
 
         # Confere todos os envios persistidos sem vínculo antes de gravar qualquer lote.
         recuperadas = _recuperar_prevendas_sem_vinculo(cur, turno_id, lotes)
+        destinos = []
+        for indice, g in enumerate(lotes):
+            numero = recuperadas.get(indice)
+            if indice not in recuperadas and g['codigo'] != FORMA_DIVIDIDA:
+                numero = _prevenda_do_turno(cur, turno_id, g['codigo'])
+            destinos.append(numero)
+        if any(numero is None for numero in destinos):
+            _validar_numeracao_sysloja(cur)
         for indice, g in enumerate(lotes):
             codigo = g['codigo']
             placeholders = ','.join(['%s'] * len(g['ids']))
@@ -1165,16 +1198,16 @@ def enviar_prevendas(turno_id, _tentativa=1):
             recuperada = indice in recuperadas
 
             # Turno já tem pré-venda aberta nessa forma? Então soma nela em vez de criar outra
-            nro_orc = recuperadas.get(indice)
-            if not recuperada and codigo != FORMA_DIVIDIDA:
-                nro_orc = _prevenda_do_turno(cur, turno_id, codigo)
+            nro_orc = destinos[indice]
             mesclada = not recuperada and nro_orc is not None
             if recuperada:
                 # Produtos e pagamentos já estão gravados e foram conferidos: apenas vincula.
                 vendas_na_prevenda = len(g['ids'])
+                numeros_afetados.add(nro_orc)
                 cur.execute(f"UPDATE {DB_SYSLOJA}.orcament SET NomeCliente = %s WHERE NroOrc = %s",
                             (IDENTIFICADOR_PREVENDA, nro_orc))
             elif mesclada:
+                numeros_afetados.add(nro_orc)
                 vendas_na_prevenda = _mesclar_prevenda(
                     cur, nro_orc, codigo, itens, total, turno_id, g['forma'], g['ids'])
             else:
@@ -1190,6 +1223,7 @@ def enviar_prevendas(turno_id, _tentativa=1):
                 """, (total, USUARIO_PREVENDA,
                       _obs_prevenda(turno_id, g['forma'], len(g['ids'])), IDENTIFICADOR_PREVENDA))
                 nro_orc = int(cur.lastrowid)
+                numeros_afetados.add(nro_orc)
 
                 cur.executemany(f"""
                     INSERT INTO {DB_SYSLOJA}.orca_ite
@@ -1227,12 +1261,12 @@ def enviar_prevendas(turno_id, _tentativa=1):
             })
         cn.commit()
         return enviados
-    except mysql.connector.IntegrityError:
-        # Colisão nos dados vinculados à pré-venda: desfaz e repete com outro número.
+    except mysql.connector.Error as erro:
         cn.rollback()
-        if _tentativa >= 3:
-            raise
-        return enviar_prevendas(turno_id, _tentativa + 1)
+        numeros = ', '.join(f'#{n}' for n in sorted(numeros_afetados))
+        destino = f'as pré-vendas {numeros}' if numeros else f'as pré-vendas do turno {turno_id}'
+        raise ValueError(f'Falha de banco no envio. Confira {destino} no SysLoja antes de repetir: '
+                         'tabelas MyISAM podem manter gravações parciais.') from erro
     except Exception:
         cn.rollback()
         raise

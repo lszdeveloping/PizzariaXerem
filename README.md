@@ -71,6 +71,9 @@ O programa utiliza a estrutura existente, sem exigir ou criar uma coluna `Identi
 O número da pré-venda é gerado pelo `AUTO_INCREMENT` de `sysloja.orcament` e obtido
 pela mesma conexão que a criou. O PDV não calcula mais `MAX(NroOrc) + 1`, que podia
 reutilizar um número apagado no SysLoja e misturar seu histórico com vendas novas.
+Antes de criar novos cabeçalhos, o próximo número precisa superar os números existentes
+em cabeçalhos, itens, recebimentos e no histórico local. Um contador abaixo desse limite
+interrompe o envio antes das gravações e informa o mínimo seguro para ajuste no SysLoja.
 Um mesmo número pode constar no histórico de vários turnos antigos. As conferências
 e o status no relatório consideram **número e turno**, confirmando o turno na observação
 do SysLoja. Os valores de outros turnos não entram no total da pré-venda atual.
@@ -82,6 +85,42 @@ preços e recebimentos, o sistema apenas recupera o vínculo. O Admin mostra
 **envio anterior conferido e vinculado**; produtos e pagamentos não são gravados novamente.
 Dados incompletos, divergentes ou duas pré-vendas para o mesmo lote bloqueiam o envio
 para conferência. Vendas antigas não são apagadas, desvinculadas nem reenviadas.
+
+### Reparo assistido de envios antigos
+
+O SysLoja desta instalação usa MyISAM nas três tabelas de pré-vendas. Falhas não
+desfazem automaticamente suas gravações, embora o banco local use InnoDB. O envio
+não repete erros de banco automaticamente e informa os números que exigem conferência.
+
+`reparar_sysloja.py` audita uma venda pendente com pagamento único e as pré-vendas
+sem vínculo do mesmo turno. O modo padrão executa apenas consultas e mostra um plano:
+
+```powershell
+python .\reparar_sysloja.py --turno NUMERO_DO_TURNO --venda NUMERO_DA_VENDA
+```
+
+O plano exige uma única venda local compatível, produtos e preços iguais, ausência
+de nota fiscal/venda/atendimento/cliente cadastrado e um único recebimento atual,
+identificado pelo último `Id`. Ele lista os números e Ids exatos, o histórico
+preservado e uma assinatura de confirmação. Outras pré-vendas incompatíveis bloqueiam
+o reparo; não há escolha automática entre pedidos diferentes.
+
+Somente após revisar e autorizar o plano, use `--aplicar --confirmar ASSINATURA`.
+Encerre o servidor da pizzaria e o SysLoja antes dessa etapa. A ferramenta bloqueia
+as tabelas, repete a conferência e grava um backup completo e sincronizado em disco
+em `.backups/reparos_sysloja/` antes de remover qualquer linha. Retira os cabeçalhos
+repetidos, seus itens atuais e somente os recebimentos atuais pelos Ids aprovados.
+Mantém os recebimentos antigos e não altera as vendas locais. Depois do reparo,
+a venda continua pendente para um envio normal com numeração segura.
+
+MyISAM pode manter uma remoção parcial se houver falha. A ferramenta interrompe a
+operação e informa o backup. Antes de tentar novamente, audite a restauração com
+`--restaurar CAMINHO_DO_BACKUP`; para executá-la, acrescente `--aplicar --confirmar ASSINATURA`.
+A restauração só atua antes de a venda local mudar/ser enviada e recusa sobrescrever
+alterações externas. O backup contém dados da operação e permanece fora do Git.
+
+Referência: [MySQL: rollback em tabelas não transacionais](https://dev.mysql.com/doc/refman/8.0/en/nontransactional-tables.html)
+e [bloqueios explícitos de tabelas](https://dev.mysql.com/doc/refman/8.0/en/lock-tables.html).
 
 No envio ao SysLoja, o PDV utiliza `01 DINHEIRO`, `02 CARTOES`, `03 GETNET` e `04 PIX`,
 com os nomes e a situação ativa consultados em `cdfrecto`. Os meios `05 VENDA A PRAZO`
